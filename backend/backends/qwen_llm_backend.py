@@ -10,6 +10,7 @@ and STT engines.
 import asyncio
 import logging
 
+from ..utils.mlx_thread import run_on_mlx_thread
 from . import DEFAULT_LLM_MAX_TOKENS, DEFAULT_LLM_TEMPERATURE
 from .base import (
     cpu_has_fast_bfloat16,
@@ -217,7 +218,7 @@ class MLXQwenLLMBackend:
         if self.model is not None and self._current_model_size != model_size:
             self.unload_model()
 
-        await asyncio.to_thread(self._load_model_sync, model_size)
+        await run_on_mlx_thread(self._load_model_sync, model_size)
 
     def _load_model_sync(self, model_size: str) -> None:
         from mlx_lm import load as mlx_load
@@ -260,7 +261,7 @@ class MLXQwenLLMBackend:
         examples: list[tuple[str, str]] | None = None,
     ) -> str:
         await self.load_model(model_size)
-        return await asyncio.to_thread(self._generate_sync, prompt, system, max_tokens, temperature, examples)
+        return await run_on_mlx_thread(self._generate_sync, prompt, system, max_tokens, temperature, examples)
 
     def _generate_sync(
         self,

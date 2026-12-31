@@ -69,6 +69,7 @@ jobs:
             backend/tests/test_voice_agent_connections.py \
             backend/tests/test_phone_calls.py \
             backend/tests/test_call_audio.py \
+            backend/tests/test_mlx_thread.py \
             backend/tests/test_threecx.py \
             backend/tests/test_sip.py \
             backend/tests/test_crm.py \
