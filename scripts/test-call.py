@@ -100,7 +100,8 @@ def ask(label, expected, path, body, content_type="application/json"):
     heard = [t["text"] for t in turns if t["role"] == "customer"][-1]
     answer = [t["text"] for t in turns if t["role"] == "agent"][-1]
     print(f"{took:5.1f}s  {label}: {heard}\n        -> {answer}", flush=True)
-    return any(word in answer.lower() for word in expected)
+    # Speech recognition can add made-up words that the answer happens to survive.
+    return any(word in answer.lower() for word in expected) and len(heard.split()) <= 15
 
 
 passed = [

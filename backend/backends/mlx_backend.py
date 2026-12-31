@@ -16,10 +16,14 @@ from ..utils.hf_offline_patch import ensure_original_qwen_config_cached, patch_h
 patch_huggingface_hub_offline()
 ensure_original_qwen_config_cached()
 
+from ..utils.audio import load_audio
 from ..utils.cache import cache_voice_prompt, get_cache_key, get_cached_voice_prompt
 from ..utils.mlx_thread import run_on_mlx_thread
 from . import LANGUAGE_CODE_TO_NAME, WHISPER_HF_REPOS
 from .base import combine_voice_prompts as _combine_voice_prompts, is_model_cached, model_load_progress
+
+WHISPER_SAMPLE_RATE = 16000
+WHISPER_WINDOW = 30 * WHISPER_SAMPLE_RATE
 
 
 class MLXTTSBackend:
@@ -340,16 +344,23 @@ class MLXSTTBackend:
 
         def _transcribe_sync():
             """Run synchronous transcription on the MLX thread."""
-            # MLX Whisper transcription using generate method
-            # The generate method accepts audio path directly
+            audio, _sr = load_audio(str(audio_path), sample_rate=WHISPER_SAMPLE_RATE)
             decode_options = {}
             if language:
                 decode_options["language"] = language
 
+            # Whisper hears 30 seconds at a time. mlx-audio fills up a shorter
+            # clip with blank spectrogram rather than silence, and Whisper then
+            # makes up words to fill it. Fill it with silence ourselves and
+            # decode it once, as the PyTorch backend does.
+            if len(audio) < WHISPER_WINDOW:
+                audio = np.pad(audio, (0, WHISPER_WINDOW - len(audio)))
+                decode_options["without_timestamps"] = True
+
             # Inference runs with the process's default HF_HUB_OFFLINE
             # state — see the comment in MLXTTSBackend.generate for the
             # regression this revert fixes (issue #462).
-            result = self.model.generate(str(audio_path), **decode_options)
+            result = self.model.generate(audio, **decode_options)
 
             # Extract text from result
             if isinstance(result, str):

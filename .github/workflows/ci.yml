@@ -78,7 +78,7 @@ jobs:
             backend/tests/test_progress.py \
             -q
 
-  # Follows the Mac steps in the README with the real models. It downloads
+  # Runs `just setup` and `just web` on a Mac, with the real models. It downloads
   # several GB, so it runs only when asked for.
   mac-call:
     if: inputs.mac
@@ -106,6 +106,10 @@ jobs:
           for _ in $(seq 150); do curl -sf localhost:17493/health > /dev/null && break; sleep 2; done
           curl -sf localhost:17493/ | grep -qi '<!doctype html'
           python3.12 scripts/test-call.py --wav question.wav
+
+      - name: Apple Silicon tests
+        if: matrix.os == 'macos-latest'
+        run: backend/venv/bin/python -m pytest backend/tests/test_mlx_smoke.py -q -rs
 
       - name: Server log
         if: always()
