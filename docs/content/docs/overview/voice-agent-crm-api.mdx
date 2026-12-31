@@ -1,0 +1,123 @@
+---
+title: "CRM Connection API"
+description: "Five endpoints that let any CRM work with voice agents: caller lookup, call lists, permission to dial, and results."
+---
+
+## Overview
+
+Voice agents can use a CRM in two ways. Add one under **Agents → plug button →
+Add CRM**, then choose it in the agent's **Setup**.
+
+| Type                                | What the CRM has to offer        | What agents can do                                                                             |
+| ----------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Two-way**                         | The five endpoints on this page  | Know who is calling, fetch who to call, ask before every call, and file the result             |
+| **Send finished calls to a lead form** | Any address that accepts JSON | File each finished call as a lead. The CRM cannot stop a call or tell the agent who is calling |
+
+With a two-way connection the CRM has the last word on outgoing calls: if it
+says no, or cannot be reached, nobody is called. Incoming calls are still
+answered when the CRM is down. Results wait and are sent again for about a day,
+and the plug window shows any that are still undelivered.
+
+## Conventions
+
+- Base URL: anything, e.g. `https://crm.example.com/api/voice-agent`
+- Auth on every request: `Authorization: Bearer <key>`. Header only, never in the URL.
+  Wrong or missing key: `401 {"error": "..."}`. API not configured on the server: `503`.
+- JSON in and out. Errors are a non-2xx status with `{"error": "<plain sentence>"}`.
+- Phone numbers sent by the voice agent are E.164 with a leading `+`.
+
+## Contact object
+
+```json
+{
+  "id": "crm id, string",
+  "name": "Jane Doe",
+  "phone": "+447700900123",
+  "email": "jane@example.com",
+  "company": "Example Ltd",
+  "language": "en",
+  "timezone": "Europe/London",
+  "notes": "Short text the agent may use in conversation.",
+  "do_not_call": false,
+  "consent": true,
+  "custom": {"service_interest": "Broadband"}
+}
+```
+
+Only `id`, `name` and `do_not_call` are required. `consent` is `true`, `false`
+or `null` (not recorded). `custom` values are strings.
+
+Everything in this object can be read by the language model and could be spoken
+to whoever answers the phone. Never return passwords, tokens, identity-document
+data, bank or card details, or account balances.
+
+## GET /ping
+
+`200 {"ok": true, "name": "My CRM", "version": 1, "capabilities": ["contact", "leads", "dial", "calls"]}`
+
+`capabilities` lists the endpoints that work with this key.
+
+## GET /contact?phone=%2B447700900123
+
+`200 {"contact": Contact}`, or `200 {"contact": null}` when nobody matches, or
+when more than one record matches and the CRM cannot tell which is right.
+Answer within one second. The caller is hearing the phone ring, and after two
+seconds the agent picks up without the details.
+
+## GET /leads?limit=50
+
+People the agent should call now, best first. The CRM decides who qualifies.
+`200 {"leads": [Contact, ...]}`. `limit` is 1 to 200, default 50. A lead must
+have a phone number and must not be do-not-call. The same lead may be returned
+again until its call result arrives.
+
+## POST /dial
+
+Asked immediately before every outbound call, so the CRM has the last word.
+
+Request: `{"phone": "+447700900123", "contact_id": "crm id or null", "call_id": "voice agent call id", "agent": "agent name"}`
+
+Response, always `200` when the question was understood:
+- `{"allowed": true}`: dial the phone number.
+- `{"allowed": true, "destination": "call-1b9d"}`: dial this address on the
+  phone line instead of the number (for a call server that pre-authorises calls).
+- `{"allowed": false, "reason": "Marked do-not-call.", "do_not_call": true}`
+
+## POST /calls
+
+Sent once per finished call and retried until it is answered with a 2xx, so it
+must be idempotent on `call.id`: a repeat changes nothing and returns
+`{"ok": true, "id": "<same id>", "duplicate": true}`.
+
+```json
+{
+  "event": "call.ended",
+  "call": {
+    "id": "voice agent call id (uuid)",
+    "direction": "outbound | inbound",
+    "outcome": "interested | not_interested | callback | opt_out | resolved | unresolved | ticket_created | handoff | no_answer | voicemail | voicemail_left | max_turns | error",
+    "started_at": "2026-12-31T10:00:00+00:00",
+    "ended_at": "2026-12-31T10:03:12+00:00",
+    "duration_seconds": 192,
+    "turn_count": 14,
+    "summary": "two or three sentences, or null",
+    "score": 80,
+    "score_reason": "one line, or null",
+    "analysis": {"budget": "10k"},
+    "flags": ["appointment_booked"]
+  },
+  "agent": {"id": "uuid", "name": "Sales", "mode": "outbound_sales | customer_service | support"},
+  "contact": {"crm_id": "crm id or null", "name": "Jane Doe", "phone": "+447700900123", "email": null, "company": null, "custom_fields": {}},
+  "do_not_call": false,
+  "next_call_at": "ISO time the person asked to be called back, or null",
+  "transcript": [{"role": "agent | customer", "text": "...", "at": "ISO time"}],
+  "tickets": [{"id": "uuid", "kind": "support | handoff | callback | sales_lead", "priority": "low | normal | high | urgent", "subject": "..."}],
+  "appointments": [{"id": "uuid", "starts_at": "ISO", "ends_at": "ISO", "timezone": "Europe/London", "notes": null}]
+}
+```
+
+`200 {"ok": true, "id": "<the CRM's record of this call>", "contact_id": "<crm id or null>"}`
+
+When `do_not_call` is true the CRM must mark that person do-not-call.
+An unknown inbound caller should become a new lead. `phone` can be null when
+the caller withheld their number.

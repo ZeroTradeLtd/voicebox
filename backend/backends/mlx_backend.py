@@ -2,7 +2,6 @@
 MLX backend implementation for TTS and STT using mlx-audio.
 """
 
-import asyncio
 import logging
 from pathlib import Path
 
@@ -18,6 +17,7 @@ patch_huggingface_hub_offline()
 ensure_original_qwen_config_cached()
 
 from ..utils.cache import cache_voice_prompt, get_cache_key, get_cached_voice_prompt
+from ..utils.mlx_thread import run_on_mlx_thread
 from . import LANGUAGE_CODE_TO_NAME, WHISPER_HF_REPOS
 from .base import combine_voice_prompts as _combine_voice_prompts, is_model_cached, model_load_progress
 
@@ -81,8 +81,8 @@ class MLXTTSBackend:
         if self.model is not None and self._current_model_size != model_size:
             self.unload_model()
 
-        # Run blocking load in thread pool
-        await asyncio.to_thread(self._load_model_sync, model_size)
+        # Run blocking load off the event loop
+        await run_on_mlx_thread(self._load_model_sync, model_size)
 
     # Alias for compatibility
     load_model = load_model_async
@@ -190,7 +190,7 @@ class MLXTTSBackend:
         logger.info("Generating audio for text: %s", text)
 
         def _generate_sync():
-            """Run synchronous generation in thread pool."""
+            """Run synchronous generation on the MLX thread."""
             # MLX generate() returns a generator yielding GenerationResult objects
             audio_chunks = []
             sample_rate = 24000
@@ -256,10 +256,31 @@ class MLXTTSBackend:
 
             return audio, sample_rate
 
-        # Run blocking inference in thread pool
-        audio, sample_rate = await asyncio.to_thread(_generate_sync)
+        # Run blocking inference on the MLX thread
+        audio, sample_rate = await run_on_mlx_thread(_generate_sync)
 
         return audio, sample_rate
+
+
+def _let_whisper_stop() -> None:
+    """Backport mlx-audio's fix for Whisper's "no speech" token.
+
+    Whisper Base, Small and Medium call it <|nocaptions|>. mlx-audio 0.4.1 only
+    looks for <|nospeech|>, which they turn into the unknown token, and that is
+    also their end-of-text token. mlx-audio then forbids it, so Whisper can't
+    stop and makes up words after the speaker's. Later versions fix this but
+    need transformers 5.
+    """
+    from mlx_audio.stt.models.whisper.whisper import HFTokenizerWrapper
+
+    def no_speech(self) -> int | None:
+        for name in ("<|nospeech|>", "<|nocaptions|>"):
+            token_id = self.hf_tokenizer.convert_tokens_to_ids(name)
+            if self.hf_tokenizer.convert_ids_to_tokens(token_id) == name:
+                return token_id
+        return None
+
+    HFTokenizerWrapper.no_speech = property(no_speech)
 
 
 class MLXSTTBackend:
@@ -290,8 +311,8 @@ class MLXSTTBackend:
         if self.model is not None and self.model_size == model_size:
             return
 
-        # Run blocking load in thread pool
-        await asyncio.to_thread(self._load_model_sync, model_size)
+        # Run blocking load off the event loop
+        await run_on_mlx_thread(self._load_model_sync, model_size)
 
     # Alias for compatibility
     load_model = load_model_async
@@ -304,6 +325,7 @@ class MLXSTTBackend:
         with model_load_progress(progress_model_name, is_cached):
             from mlx_audio.stt import load
 
+            _let_whisper_stop()
             model_name = WHISPER_HF_REPOS.get(model_size, f"openai/whisper-{model_size}")
             logger.info("Loading MLX Whisper model %s...", model_size)
 
@@ -339,7 +361,7 @@ class MLXSTTBackend:
         await self.load_model_async(model_size)
 
         def _transcribe_sync():
-            """Run synchronous transcription in thread pool."""
+            """Run synchronous transcription on the MLX thread."""
             # MLX Whisper transcription using generate method
             # The generate method accepts audio path directly
             decode_options = {}
@@ -360,5 +382,5 @@ class MLXSTTBackend:
                 return result.text.strip()
             return str(result).strip()
 
-        # Run blocking transcription in thread pool
-        return await asyncio.to_thread(_transcribe_sync)
+        # Run blocking transcription off the event loop
+        return await run_on_mlx_thread(_transcribe_sync)

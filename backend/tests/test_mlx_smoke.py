@@ -11,7 +11,10 @@ Usage:
     python -m pytest backend/tests/test_mlx_smoke.py -v
 """
 
+import asyncio
 import platform
+import re
+import subprocess
 import sys
 
 import pytest
@@ -53,3 +56,37 @@ def test_mlx_lm_entry_points():
 
     assert callable(load)
     assert callable(generate)
+
+
+@pytest.mark.parametrize("sample_rate", [16000, 8000], ids=["microphone", "phone"])
+def test_whisper_adds_nothing_to_short_sentences(tmp_path, sample_rate):
+    """Short clips once came back with "The same. The same. The same. ..." after
+    the caller's words. Needs the Whisper Base model, so it skips without it."""
+    from backend.backends.mlx_backend import MLXSTTBackend
+
+    whisper = MLXSTTBackend("base")
+    if not whisper._is_model_cached("base"):
+        pytest.skip("Whisper Base is not downloaded")
+
+    def words(text):
+        return re.sub(r"[^a-z ]", "", text.lower().replace("-", " ")).split()
+
+    async def main():
+        wrong = []
+        for sentence in (
+            "Yes please.",
+            "No, thank you.",
+            "What time do you open on Saturday?",
+            "Can I speak to a real person please?",
+            "My internet has been down since Tuesday and I have restarted the router twice.",
+        ):
+            aiff, wav = tmp_path / "a.aiff", tmp_path / "a.wav"
+            subprocess.run(["say", "-o", aiff, sentence], check=True)
+            subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{sample_rate}", "-c", "1", aiff, wav], check=True)
+            heard = await whisper.transcribe(str(wav), "en")
+            # Now and then a word is misheard; none may be made up.
+            if len(words(heard)) > len(words(sentence)) + 1 or not set(words(heard)) & set(words(sentence)):
+                wrong.append((sentence, heard))
+        assert not wrong
+
+    asyncio.run(main())

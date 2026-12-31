@@ -28,6 +28,9 @@ services:
     environment:
       - LOG_LEVEL=info
       - NUMBA_CACHE_DIR=/tmp/numba_cache
+      # Password for the API and web UI. Set it in .env before letting
+      # anyone else reach this server, above all if it has a phone line.
+      - VOICEBOX_API_TOKEN=${VOICEBOX_API_TOKEN:-}
 
     networks:
       - voicebox-net

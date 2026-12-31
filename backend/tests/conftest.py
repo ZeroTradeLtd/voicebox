@@ -41,10 +41,17 @@ def db(monkeypatch):
     monkeypatch.setattr(session_mod, "SessionLocal", session_local)
     monkeypatch.setattr(database_pkg, "get_db", _get_db)
     monkeypatch.setattr(session_mod, "get_db", _get_db)
-    from backend.services import voice_agent_runner as runner_mod, voice_agent_webhooks as webhooks_mod
+    from backend.services import (
+        crm as crm_mod,
+        live_call as live_call_mod,
+        phone_lines as phone_lines_mod,
+        voice_agent_runner as runner_mod,
+        voice_agent_webhooks as webhooks_mod,
+    )
 
-    monkeypatch.setattr(runner_mod, "get_db", _get_db)
-    monkeypatch.setattr(webhooks_mod, "get_db", _get_db)
+    for module in (core, crm_mod, live_call_mod, phone_lines_mod, runner_mod, webhooks_mod):
+        monkeypatch.setattr(module, "get_db", _get_db)
+    monkeypatch.setattr(core, "_wrap_up_lock", None)
     session = session_local()
     session.add(VoiceProfile(id="prof-1", name="Morgan", language="en", voice_type="cloned"))
     session.commit()

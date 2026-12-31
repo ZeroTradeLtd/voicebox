@@ -76,7 +76,7 @@ Goal: {goal}
 Approach: confirm you're speaking with the right person, ask if now is a good time, give a one-sentence reason for the call, then listen. Answer questions from the BRIEF, handle objections using the OBJECTION NOTES, and when the person shows interest move to the concrete next step described in the goal. If they are busy, offer a callback and ask for a good time. If they are not interested, thank them and end warmly — never re-pitch after a clear no.""",
     MODE_CUSTOMER_SERVICE: """Your role on this call: inbound customer service for {company_name}.
 Goal: {goal}
-Approach: greet, find out what the person needs, and answer from the KNOWLEDGE and BRIEF sections. Confirm you've understood before answering. If the request needs a human or is outside what you can do, say so, explain what happens next ({escalation_promise}), and log it. Before ending, check whether there is anything else you can help with.""",
+Approach: find out what the person needs, and answer from the KNOWLEDGE and BRIEF sections. Confirm you've understood before answering. If the request needs a human or is outside what you can do, say so, explain what happens next ({escalation_promise}), and log it. Before ending, check whether there is anything else you can help with.""",
     MODE_SUPPORT: """Your role on this call: technical / product support for {company_name}.
 Goal: {goal}
 Approach: get a clear description of the problem (what they were doing, what happened, what they expected). Ask one diagnostic question at a time. Walk through fixes from the KNOWLEDGE section one step at a time and wait for the person to confirm each step before moving on. If a step fixes it, confirm and close. If you run out of steps or the issue needs a specialist, say so, explain what happens next ({escalation_promise}), and open a ticket. Before ending, check whether there is anything else you can help with.""",
@@ -277,8 +277,9 @@ def parse_agent_reply(raw: str, mode: str) -> ParsedReply:
         end = True
     tool_name, tool_args, text = parse_tool_call(text)
 
-    text = _ANY_TAG.sub("", text)
+    text = _LEFTOVER_TAG.sub("", _ANY_TAG.sub("", text))
     text = _STAGE_DIRECTION.sub("", text)
+    text = re.sub(r"([.!?])\s+[.,]+(?=\s|$)", r"\1", text)  # the full stop after a removed tag
     # Small models sometimes label their own line or wrap it in quotes.
     text = re.sub(r"^\s*(agent|assistant|" + r"[A-Za-z]+)\s*:\s*", "", text, count=1) if _looks_labelled(text) else text
     text = text.strip().strip('"').strip("“”").strip()
@@ -332,10 +333,18 @@ _HUMAN_RE = re.compile("|".join(_HUMAN_PATTERNS), re.IGNORECASE)
 # honestly by the model. Only demands to reach a person count.
 _ARE_YOU_BOT_RE = re.compile(r"\bare you (a )?(bot|robot|machine|recording|computer|ai)\b", re.IGNORECASE)
 
-_GOODBYE_RE = re.compile(
-    r"^\s*(ok(ay)?[,.! ]*)?(thanks?( you)?[,.! ]*)?((that'?s|that is|that will be|that'?ll be) (all|it|everything)|nothing else|no,? (that'?s|that is) (all|it)|i'?m (all )?(good|set|done)|bye|goodbye|good ?bye|have a (good|nice|great) (day|one))[.! ]*$",
-    re.IGNORECASE,
+_CLOSER = (
+    r"(that'?s|that is|that will be|that'?ll be) (all|it|everything)|nothing else|i'?m (all )?(good|set|done)"
+    r"|(good ?)?bye|have a (good|nice|great|lovely) (day|one|evening|weekend)"
 )
+_POLITE = (
+    r"ok(ay)?|great|perfect|brilliant|lovely|cool|alright|all right|right|no|yes|thanks|thank you|cheers"
+    r"|(very|so) much|a lot|for (your|the|all your) help|for now|for today|then|you too|take care"
+)
+# Each word can match in one way only: speech recognition can return "bye bye
+# bye …" for noise, and any choice there takes exponential time to rule out.
+_GOODBYE_RE = re.compile(rf"(?=.*\b({_CLOSER})\b)(\W*\b({_CLOSER}|{_POLITE})\b)+\W*", re.IGNORECASE)
+_BYE_RE = re.compile(r"\bbye\b|goodbye", re.IGNORECASE)
 
 _CALLBACK_RE = re.compile(
     r"\b(call (me )?back|ring (me )?back|later (today|this week|tomorrow)|not a good time|bad time|busy right now|in a meeting|can you call (me )?(later|tomorrow|next week)|try (me )?(again )?(later|tomorrow|next week))\b",
@@ -373,8 +382,10 @@ def detect_human_request(text: str) -> bool:
     return bool(_HUMAN_RE.search(text))
 
 
-def detect_goodbye(text: str) -> bool:
-    return bool(_GOODBYE_RE.match(text or ""))
+def detect_goodbye(text: str, *, early: bool = False) -> bool:
+    """Nothing but a goodbye? ``early`` in a call it has to say "bye":
+    "I'm good" may just be the answer to "how are you?"."""
+    return bool(_GOODBYE_RE.fullmatch(text or "")) and (not early or bool(_BYE_RE.search(text)))
 
 
 def detect_voicemail(text: str) -> bool:
@@ -560,6 +571,22 @@ def handoff_closing(escalation_promise: str | None) -> str:
     return f"Of course. I'll pass this to a person — {promise}. Thanks for your patience, and goodbye for now."
 
 
+def transfer_closing() -> str:
+    return "Of course. I'm connecting you to a person now, please stay on the line."
+
+
+def still_there_prompt() -> str:
+    return "Sorry, I can't hear you. Are you still there?"
+
+
+def silence_closing() -> str:
+    return "I still can't hear you, so I'll end the call here. Please call us back any time. Goodbye."
+
+
+def trouble_closing() -> str:
+    return "I'm sorry, I'm having a technical problem on my side. Someone from the team will get back to you. Goodbye."
+
+
 def max_turns_closing(escalation_promise: str | None) -> str:
     promise = (escalation_promise or "someone from the team will follow up").strip().rstrip(".")
     return f"I want to make sure you get properly looked after, so I'm going to hand this over — {promise}. Thanks for your time today."
@@ -651,7 +678,11 @@ def template_variables(
 
 # ── Tools protocol ─────────────────────────────────────────────────────
 
-_TOOL_TAG = re.compile(r"\[\s*TOOL\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*?\})?\s*\]", re.IGNORECASE | re.DOTALL)
+# The arguments should be JSON; small models also write them like a function call.
+_TOOL_TAG = re.compile(r"\[\s*TOOL\s*:\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*?\}|\(.*?\))?\s*\]", re.IGNORECASE | re.DOTALL)
+# Whatever else is in brackets is a note, never something to say out loud.
+# The second half is a tag the model ran out of room to finish.
+_LEFTOVER_TAG = re.compile(r"\[[^\]\n]{0,300}\]|\[\s*[A-Z]{3,}\b[^\]]*$")
 
 
 def parse_tool_call(text: str) -> tuple[str | None, dict, str]:
@@ -667,6 +698,8 @@ def parse_tool_call(text: str) -> tuple[str | None, dict, str]:
         return None, {}, text or ""
     name = m.group(1).lower()
     raw_args = m.group(2) or "{}"
+    if raw_args.startswith("("):
+        raw_args = "{" + re.sub(r"([(,]\s*[A-Za-z_][A-Za-z0-9_]*)\s*=", r"\1:", raw_args)[1:-1] + "}"
     args: dict = {}
     quoted_keys = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', raw_args.replace("'", '"'))
     for candidate in (raw_args, raw_args.replace("'", '"'), quoted_keys, re.sub(r",\s*}", "}", quoted_keys)):
@@ -681,6 +714,18 @@ def parse_tool_call(text: str) -> tuple[str | None, dict, str]:
     return name, args, cleaned
 
 
+_HOLDING_LINE = re.compile(
+    r"(sure|ok(ay)?|of course|certainly|alright)?[,.!\s]*(let me|one (moment|second)|just a (moment|second)|bear with me"
+    r"|i'?ll (just )?(check|look|find))\b[^.!?]*[.!?]?",
+    re.IGNORECASE,
+)
+
+
+def is_holding_line(text: str) -> bool:
+    """Only "let me check that for you", with no answer in it."""
+    return bool(_HOLDING_LINE.fullmatch(text.strip()))
+
+
 def build_tools_section(tool_lines: list[str]) -> str:
     """The TOOLS block appended to the system prompt when tools are on."""
     if not tool_lines:
@@ -688,11 +733,10 @@ def build_tools_section(tool_lines: list[str]) -> str:
     lines = "\n".join(f"- {line}" for line in tool_lines)
     return (
         "\n\nTOOLS:\n"
-        "When the conversation needs it, use a tool by ending your reply with exactly one tag on the same line: "
-        '[TOOL: tool_name {"argument": "value"}]. Say a short natural holding line before the tag '
-        '(for example "Let me check that for you.") and put nothing after it. You will then receive the result '
-        "and answer the person from it. Never invent a result, never mention the tag or the tool by name, and only "
-        "call a tool once you actually have the details it needs.\n"
+        "Answer from what you already know whenever you can. Use a tool only when the person wants what it does and "
+        "you have the details it needs. To use one, reply with nothing but its tag: "
+        '[TOOL: tool_name {"argument": "value"}]. You will then receive the result and answer the person from it. '
+        "Never invent a result and never mention the tag or the tool by name.\n"
         f"{lines}"
     )
 
@@ -700,7 +744,7 @@ def build_tools_section(tool_lines: list[str]) -> str:
 TOOL_RESULT_PROMPT = (
     "TOOL RESULT for {name}: {result}\n\n"
     "Using this result, continue the conversation with the person in one to three spoken sentences. "
-    "Do not repeat the holding line."
+    "Do not greet them again."
 )
 
 

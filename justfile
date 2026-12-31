@@ -104,12 +104,12 @@ setup-python:
         & "{{ pip }}" install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128; \
     } elseif ($hasIntelArc) { \
         Write-Host "Intel Arc GPU detected — installing PyTorch with XPU support..."; \
-        & "{{ pip }}" install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu; \
+        & "{{ pip }}" install "torch<2.16" torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu; \
         & "{{ pip }}" install intel-extension-for-pytorch --index-url https://download.pytorch.org/whl/xpu; \
     } else { \
         Write-Host "No NVIDIA or Intel Arc GPU detected — using CPU-only PyTorch."; \
         Write-Host "If you have an Intel Arc GPU, install XPU support manually:"; \
-        Write-Host "  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu"; \
+        Write-Host "  pip install 'torch<2.16' torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu"; \
         Write-Host "  pip install intel-extension-for-pytorch --index-url https://download.pytorch.org/whl/xpu"; \
     }
     & "{{ pip }}" install -r {{ backend_dir }}/requirements.txt
@@ -205,6 +205,16 @@ dev-web: _ensure-venv
     }; \
     Write-Host "Starting web app..."; \
     try { Set-Location "{{ web_dir }}"; bun run dev } finally { if ($backendJob) { taskkill /PID $backendJob.Id /T /F 2>$null | Out-Null } }
+
+# Build the web app and serve it from the backend, all on one address
+[unix]
+web: _ensure-venv
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd {{ web_dir }} && bun run build)
+    rm -rf frontend && cp -R {{ web_dir }}/dist frontend
+    echo "Open http://localhost:17493 (Ctrl+C here stops it)"
+    exec {{ venv_bin }}/python -m backend.main --port 17493
 
 # Kill all dev processes
 [unix]

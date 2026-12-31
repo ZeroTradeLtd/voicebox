@@ -63,7 +63,9 @@ RUN if [ "$PYTORCH_VARIANT" = "rocm" ]; then \
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 RUN pip install --no-cache-dir --prefix=/install --no-deps chatterbox-tts
 RUN pip install --no-cache-dir --prefix=/install --no-deps hume-tada
-RUN pip install --no-cache-dir --prefix=/install \
+# --no-deps: requirements.txt has installed them. Without it pip, which does not
+# look inside /install, fetches them again and puts the newest PyTorch over ours.
+RUN pip install --no-cache-dir --prefix=/install --no-deps \
     git+https://github.com/QwenLM/Qwen3-TTS.git
 
 

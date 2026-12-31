@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Bot, FlaskConical, Pause, Play, Plus, Search, Trash2 } from 'lucide-react';
+import { Bot, FlaskConical, Pause, Play, Plug, Plus, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -43,6 +43,7 @@ import { AnalyticsPanel } from './AnalyticsPanel';
 import { AppointmentsPanel } from './AppointmentsPanel';
 import { CallConsole } from './CallConsole';
 import { CallsPanel } from './CallsPanel';
+import { ConnectionsDialog } from './ConnectionsDialog';
 import { ContactsPanel } from './ContactsPanel';
 import { KnowledgePanel } from './KnowledgePanel';
 import { SimulateDialog } from './SimulateDialog';
@@ -60,6 +61,7 @@ export function AgentsTab() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const isPlayerVisible = !!usePlayerStore((s) => s.audioUrl);
 
   const filtered = useMemo(() => {
@@ -91,6 +93,15 @@ export function AgentsTab() {
           <div className="flex items-center gap-2 mb-4">
             <h1 className="text-2xl font-bold">{t('nav.agents')}</h1>
             <div className="flex-1" />
+            <Button
+              size="icon"
+              variant="ghost"
+              onClick={() => setConnecting(true)}
+              title="Phone lines and CRM"
+              aria-label="Phone lines and CRM"
+            >
+              <Plug className="h-4 w-4" />
+            </Button>
             <Button size="icon" onClick={() => setCreating(true)} title="New agent">
               <Plus className="h-4 w-4" />
             </Button>
@@ -139,6 +150,8 @@ export function AgentsTab() {
           </div>
         )}
       </div>
+
+      <ConnectionsDialog open={connecting} onOpenChange={setConnecting} />
 
       <Dialog open={creating} onOpenChange={setCreating}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">

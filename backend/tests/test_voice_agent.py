@@ -10,6 +10,7 @@ Runs on an in-memory SQLite database; no models, no torch.
 from __future__ import annotations
 
 import sys
+import time
 import types
 from datetime import UTC, datetime, timedelta
 
@@ -682,3 +683,31 @@ def test_twilio_signature_and_twiml():
     assert 'action="https://example.com/webhooks/twilio/abc/recording"' in xml
     assert "<Hangup/>" in p.twiml_play_and_hangup("abc", "t1")
     assert "<Redirect" in p.twiml_pause_and_retry("abc")
+
+
+@pytest.mark.parametrize(
+    ("text", "late", "early"),
+    [
+        ("Okay, great. That's all. Thank you. Goodbye.", True, True),
+        ("Thank you very much, bye bye.", True, True),
+        ("No, that's it, thanks.", True, False),
+        ("I'm good, thanks", True, False),
+        ("Goodbye", True, True),
+        ("Okay, thank you.", False, False),
+        ("I want to say goodbye to my contract", False, False),
+        ("That's all well and good, but it's broken", False, False),
+        ("", False, False),
+    ],
+)
+def test_goodbyes(text, late, early):
+    assert prompts.detect_goodbye(text) is late
+    assert prompts.detect_goodbye(text, early=True) is early
+
+
+@pytest.mark.parametrize(
+    "text", ["bye " * 3000 + "?? " * 500 + "z", "thank you " * 3000 + "but", "all right " * 3000 + "x"]
+)
+def test_goodbye_check_is_quick_on_repeated_words(text):
+    started = time.perf_counter()
+    assert not prompts.detect_goodbye(text)
+    assert time.perf_counter() - started < 0.5

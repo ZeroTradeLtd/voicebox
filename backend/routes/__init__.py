@@ -26,6 +26,7 @@ def register_routers(app: FastAPI) -> None:
     from .tasks import router as tasks_router
     from .transcription import router as transcription_router
     from .voice_agent import router as voice_agent_router
+    from .voice_agent_connections import router as voice_agent_connections_router
 
     app.include_router(health_router)
     app.include_router(profiles_router)
@@ -48,3 +49,4 @@ def register_routers(app: FastAPI) -> None:
     app.include_router(events_router)
     app.include_router(cloud_router)
     app.include_router(voice_agent_router)
+    app.include_router(voice_agent_connections_router)

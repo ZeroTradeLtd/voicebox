@@ -4,7 +4,8 @@ Two kinds:
 
 - **Built-ins** — ``book_appointment``, ``schedule_callback``,
   ``transfer_to_human`` and (on Twilio agents) ``send_sms``. They write
-  to Voicebox's own tables and never leave the machine except for SMS.
+  to Voicebox's own tables; apart from SMS, nothing leaves the machine
+  unless the agent is connected to a CRM.
 - **Custom HTTP tools** — ``va_tools`` rows the operator defines: look up
   an order, check stock, create a CRM lead. The model supplies arguments,
   we validate them against the declared params, fill ``{placeholders}``
@@ -28,7 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy.orm import Session
 
-from ..database import AgentTool, Appointment, Call, Contact, Message, VoiceAgent
+from ..database import AgentTool, Appointment, Call, CallTurn, Contact, Message, VoiceAgent
 from . import telephony
 from .voice_agent_knowledge import check_fetch_url
 
@@ -313,6 +314,36 @@ def parse_when(text: str, tz_name: str | None, now: datetime | None = None) -> d
 
 
 # ── Execution ──────────────────────────────────────────────────────────
+
+
+# What has to come up in the conversation before the agent may act on it.
+# Small models like to book things nobody asked for.
+_CALL_BACK_LATER = re.compile(
+    r"\b(call(ing|ed|s)?|ring|phone|callback|back|later|busy|driving|another (time|day)|(good|bad) time|moment"
+    r"|in a (bit|while|meeting)|tomorrow|tonight|next week|(mon|tues|wednes|thurs|fri|satur|sun)day)\b",
+    re.IGNORECASE,
+)
+_OFFERED_CALL_BACK = re.compile(r"\b(call|ring|phone) you\b|\bcall ?back\b", re.IGNORECASE)
+_DAY_OR_TIME = re.compile(
+    r"\d|\b(today|tomorrow|tonight|morning|noon|afternoon|evening|week|(mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b",
+    re.IGNORECASE,
+)
+
+
+def unprompted(name: str, turns: list[CallTurn], language: str | None) -> bool:
+    """Is the model about to book something that never came up?
+
+    Judged on English words, so calls in other languages are let through.
+    """
+    if name not in ("schedule_callback", "book_appointment") or language not in (None, "", "auto", "en"):
+        return False
+    spoken = [t for t in turns if t.role in ("customer", "agent")][1:]  # the opening doesn't count
+    customer = " ".join([t.text for t in spoken if t.role == "customer"][-3:])
+    if name == "book_appointment":
+        return not _DAY_OR_TIME.search(" ".join(t.text for t in spoken[-6:]))
+    offered = next((t.text for t in reversed(spoken) if t.role == "agent"), "")
+    return not (_CALL_BACK_LATER.search(customer) or _OFFERED_CALL_BACK.search(offered))
 
 
 async def execute(

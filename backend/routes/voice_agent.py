@@ -35,6 +35,8 @@ from sse_starlette.sse import EventSourceResponse
 from .. import config, models
 from ..database import Generation as DBGeneration, get_db
 from ..services import (
+    live_call,
+    phone_lines,
     telephony,
     voice_agent as core,
     voice_agent_events as call_events,
@@ -153,6 +155,20 @@ async def start_agent(agent_id: str, db: Session = Depends(get_db)):
             telephony.get_provider("twilio")._require_config()  # type: ignore[attr-defined]
         except telephony.ProviderError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+    if agent.provider == core.LINE:
+        try:
+            phone_lines.claim_inbound(agent, db)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        why = phone_lines.problem(agent, db)
+        if why:
+            raise HTTPException(status_code=400, detail=why)
+        missing = await live_call.missing_models(agent, db)
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Download {', '.join(missing)} in Settings → Models first. Calls need them.",
+            )
     agent = core.set_agent_status(agent_id, "active", db)
     if agent.mode == "outbound_sales":
         runner.start(agent_id)
@@ -480,23 +496,9 @@ async def next_call(
     if variant and not any(v.get("name") == variant for v in (agent.variants or [])):
         raise HTTPException(status_code=400, detail=f"Unknown variant '{variant}'")
     try:
-        result = await core.start_outbound_call(agent, contact, db, client_plays=client_plays, variant=variant)
-    except ValueError as e:
+        result = await runner.place_call(agent, contact, db, client_plays=client_plays, variant=variant)
+    except (ValueError, telephony.ProviderError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    provider = telephony.get_provider(agent.provider)
-    try:
-        dial = await provider.dial(
-            call_id=result.call.id,
-            to_number=contact.phone,
-            from_number=agent.from_number,
-            machine_detection="DetectMessageEnd" if agent.voicemail_message else "Enable",
-        )
-    except telephony.ProviderError as e:
-        await core.end_call(result.call, "error", db, summary=f"Dial failed: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    if dial.provider_call_id:
-        result.call.provider_call_id = dial.provider_call_id
-        db.commit()
     return _turn_response(result)
 
 
@@ -632,13 +634,18 @@ async def resume_ai(call_id: str, db: Session = Depends(get_db)):
 async def end_call(call_id: str, data: models.EndCallRequest, db: Session = Depends(get_db)):
     """Force-close a call (operator hung up, wrong number, …)."""
     call = _call_or_404(call_id, db)
-    agent = core.get_agent(call.agent_id, db)
-    if agent is not None and call.provider_call_id:
+    provider_call_id = call.provider_call_id
+    if call.provider == core.LINE:
+        # Record the operator's outcome before the line drops, or the call
+        # engine would record its own.
+        call = await core.end_call(call, data.outcome, db, summary=data.summary)
+    if provider_call_id:
         try:
-            await telephony.get_provider(agent.provider).hangup(call.provider_call_id)
+            await telephony.get_provider(call.provider).hangup(provider_call_id)
         except Exception:
             logger.debug("hangup failed for %s", call_id, exc_info=True)
-    call = await core.end_call(call, data.outcome, db, summary=data.summary)
+    if call.status == "in_progress":
+        call = await core.end_call(call, data.outcome, db, summary=data.summary)
     return core.call_to_response(call, db)
 
 
