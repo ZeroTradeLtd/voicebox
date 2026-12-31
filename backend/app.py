@@ -1,6 +1,7 @@
 """FastAPI application factory, middleware, and lifecycle events."""
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -110,6 +111,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__, config, database
+from .api_token import ApiTokenMiddleware
 from .database import get_db
 from .routes import register_routers
 from .services import llm, transcribe, tts
@@ -190,6 +192,8 @@ def _configure_cors(application: FastAPI) -> None:
     env_origins = os.environ.get("VOICEBOX_CORS_ORIGINS", "")
     all_origins = default_origins + [o.strip() for o in env_origins.split(",") if o.strip()]
 
+    # Inside CORS, so a refusal still reaches the browser as a readable error.
+    application.add_middleware(ApiTokenMiddleware, allowed_origins=all_origins)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=all_origins,
@@ -355,6 +359,19 @@ async def _run_startup(application: FastAPI) -> None:
     except Exception as e:
         logger.warning("Could not create HuggingFace cache directory: %s", e)
 
+    try:
+        from .services import crm, phone_lines
+
+        db = next(get_db())
+        try:
+            crm.recover(db)
+        finally:
+            db.close()
+        crm.start()
+        await phone_lines.start_all()
+    except Exception:
+        logger.exception("Could not start phone lines and CRM deliveries")
+
     logger.info("Ready")
 
 
@@ -367,6 +384,17 @@ async def _run_shutdown() -> None:
         await voice_agent_runner.stop_all()
     except Exception:
         logger.exception("Failed to stop voice agent dialers")
+    try:
+        from .services import crm, phone_lines, voice_agent
+
+        await phone_lines.stop_all()
+        # Unfinished summaries are lost, but results still go out: recover()
+        # queues them at the next start.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(voice_agent.wait_for_wrap_ups(), 20)
+        await crm.stop()
+    except Exception:
+        logger.exception("Failed to stop phone lines")
     try:
         tts.unload_tts_model()
     except Exception:

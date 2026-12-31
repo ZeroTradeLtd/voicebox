@@ -27,6 +27,11 @@ import type {
   ContactImportResult,
   ContactListResponse,
   ContactUpdate,
+  CrmConnection,
+  CrmConnectionCreate,
+  CrmConnectionUpdate,
+  CrmSyncResponse,
+  CrmTestResponse,
   CudaStatus,
   DoNotCallEntry,
   DoNotCallImportResult,
@@ -51,6 +56,9 @@ import type {
   ModelDownloadRequest,
   ModelStatusListResponse,
   PersonalityTextResponse,
+  PhoneLine,
+  PhoneLineCreate,
+  PhoneLineUpdate,
   PresetVoice,
   ProfileSampleResponse,
   RocmStatus,
@@ -1045,6 +1053,65 @@ class ApiClient {
 
   async pauseVoiceAgent(agentId: string): Promise<VoiceAgent> {
     return this.request<VoiceAgent>(`/agents/${agentId}/pause`, { method: 'POST' });
+  }
+
+  // Phone lines and CRM connections
+
+  async listPhoneLines(): Promise<PhoneLine[]> {
+    return this.request<PhoneLine[]>('/phone-lines');
+  }
+
+  async createPhoneLine(data: PhoneLineCreate): Promise<PhoneLine> {
+    return this.request<PhoneLine>('/phone-lines', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  async updatePhoneLine(id: string, data: PhoneLineUpdate): Promise<PhoneLine> {
+    return this.request<PhoneLine>(`/phone-lines/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deletePhoneLine(id: string): Promise<{ message: string }> {
+    return this.request(`/phone-lines/${id}`, { method: 'DELETE' });
+  }
+
+  async reconnectPhoneLine(id: string): Promise<PhoneLine> {
+    return this.request<PhoneLine>(`/phone-lines/${id}/reconnect`, { method: 'POST' });
+  }
+
+  async listCrmConnections(): Promise<CrmConnection[]> {
+    return this.request<CrmConnection[]>('/crm-connections');
+  }
+
+  async createCrmConnection(data: CrmConnectionCreate): Promise<CrmConnection> {
+    return this.request<CrmConnection>('/crm-connections', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updateCrmConnection(id: string, data: CrmConnectionUpdate): Promise<CrmConnection> {
+    return this.request<CrmConnection>(`/crm-connections/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteCrmConnection(id: string): Promise<{ message: string }> {
+    return this.request(`/crm-connections/${id}`, { method: 'DELETE' });
+  }
+
+  async testCrmConnection(id: string): Promise<CrmTestResponse> {
+    return this.request<CrmTestResponse>(`/crm-connections/${id}/test`, { method: 'POST' });
+  }
+
+  async retryCrmDeliveries(id: string): Promise<{ queued: number }> {
+    return this.request(`/crm-connections/${id}/retry`, { method: 'POST' });
+  }
+
+  async syncCrmLeads(agentId: string): Promise<CrmSyncResponse> {
+    return this.request<CrmSyncResponse>(`/agents/${agentId}/crm/sync`, { method: 'POST' });
   }
 
   async regenerateFillers(agentId: string): Promise<VoiceAgent> {

@@ -16,7 +16,7 @@ from sqlalchemy import func
 
 from .. import models
 from ..database import VoiceAgent, get_db
-from ..services import telephony, voice_agent as core
+from ..services import telephony, voice_agent as core, voice_agent_runner as runner
 
 
 def _turn_payload(result: core.TurnResult) -> dict[str, Any]:
@@ -92,21 +92,10 @@ def register_agent_tools(mcp: FastMCP) -> None:
                     raise ValueError(
                         "No contact is dialable right now (calling window, schedule, caps, DNC, or consent)."
                     )
-            result = await core.start_outbound_call(row, contact, db, variant=variant)
-            provider = telephony.get_provider(row.provider)
             try:
-                dial = await provider.dial(
-                    call_id=result.call.id,
-                    to_number=contact.phone,
-                    from_number=row.from_number,
-                    machine_detection="DetectMessageEnd" if row.voicemail_message else "Enable",
-                )
+                result = await runner.place_call(row, contact, db, variant=variant)
             except telephony.ProviderError as exc:
-                await core.end_call(result.call, "error", db, summary=f"Dial failed: {exc}")
                 raise ValueError(str(exc)) from exc
-            if dial.provider_call_id:
-                result.call.provider_call_id = dial.provider_call_id
-                db.commit()
             payload = _turn_payload(result)
             payload["contact"] = {"id": contact.id, "name": contact.name, "phone": contact.phone}
             return payload

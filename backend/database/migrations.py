@@ -368,17 +368,22 @@ _VOICE_AGENT_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("voicemail_message", "voicemail_message TEXT"),
         ("sms_followup_template", "sms_followup_template TEXT"),
         ("sms_followup_outcomes", "sms_followup_outcomes JSON NOT NULL DEFAULT '[\"interested\"]'"),
+        ("phone_line_id", "phone_line_id VARCHAR"),
+        ("crm_connection_id", "crm_connection_id VARCHAR"),
+        ("crm_sync_leads", "crm_sync_leads BOOLEAN NOT NULL DEFAULT 0"),
     ],
     "va_contacts": [
         ("language", "language VARCHAR"),
         ("custom_fields", "custom_fields JSON"),
         ("is_test", "is_test BOOLEAN NOT NULL DEFAULT 0"),
+        ("crm_contact_id", "crm_contact_id VARCHAR"),
     ],
     "va_knowledge": [
         ("source", "source VARCHAR"),
     ],
     "va_calls": [
         ("variant", "variant VARCHAR"),
+        ("crm_status", "crm_status VARCHAR"),
         ("ai_paused", "ai_paused BOOLEAN NOT NULL DEFAULT 0"),
         ("analysis", "analysis JSON"),
         ("score", "score INTEGER"),

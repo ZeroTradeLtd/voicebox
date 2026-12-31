@@ -560,6 +560,22 @@ def handoff_closing(escalation_promise: str | None) -> str:
     return f"Of course. I'll pass this to a person — {promise}. Thanks for your patience, and goodbye for now."
 
 
+def transfer_closing() -> str:
+    return "Of course. I'm connecting you to a person now, please stay on the line."
+
+
+def still_there_prompt() -> str:
+    return "Sorry, I can't hear you. Are you still there?"
+
+
+def silence_closing() -> str:
+    return "I still can't hear you, so I'll end the call here. Please call us back any time. Goodbye."
+
+
+def trouble_closing() -> str:
+    return "I'm sorry, I'm having a technical problem on my side. Someone from the team will get back to you. Goodbye."
+
+
 def max_turns_closing(escalation_promise: str | None) -> str:
     promise = (escalation_promise or "someone from the team will follow up").strip().rstrip(".")
     return f"I want to make sure you get properly looked after, so I'm going to hand this over — {promise}. Thanks for your time today."

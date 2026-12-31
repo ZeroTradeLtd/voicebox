@@ -2,13 +2,15 @@
 
 The agent core only needs three things from the phone network: place a
 call, hang it up, and tell whether the provider does its own audio
-transport. Two implementations ship:
+transport. Three implementations ship:
 
 - :class:`LocalProvider` — no phone line. Agent speech plays through the
   machine's speakers (the same path ``voicebox.speak`` uses, pill and
   all) and the customer's side arrives through ``POST /calls/{id}/turn``
   (text or audio) or the MCP tools. Good for testing scripts, demos, and
   attended calling where a person holds the handset.
+- ``line`` (:class:`~.phone_lines.LineProvider`) — live, two-way calls over
+  the operator's own phone system: 3CX, or anything that speaks SIP.
 - :class:`TwilioProvider` — real PSTN calls over Twilio's REST API and
   TwiML webhooks. Implemented with ``httpx`` against the public API so
   there is no SDK to bundle. Needs ``TWILIO_ACCOUNT_SID``,
@@ -248,9 +250,13 @@ def get_provider(name: str) -> CallProvider:
         return _providers[key]
     if key == "local":
         provider: CallProvider = LocalProvider()
+    elif key == "line":
+        from .phone_lines import LineProvider  # local: phone_lines imports this module
+
+        provider = LineProvider()
     elif key == "twilio":
         provider = TwilioProvider()
     else:
-        raise ProviderError(f"Unknown telephony provider '{name}'. Use 'local' or 'twilio'.")
+        raise ProviderError(f"Unknown telephony provider '{name}'. Use 'local', 'line' or 'twilio'.")
     _providers[key] = provider
     return provider

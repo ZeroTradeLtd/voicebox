@@ -1,4 +1,4 @@
-import { Ban, Download, PhoneCall, Plus, Trash2, Upload } from 'lucide-react';
+import { Ban, Download, PhoneCall, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,7 @@ import {
 import { useToast } from '@/components/ui/use-toast';
 import { apiClient } from '@/lib/api/client';
 import type { Contact, VoiceAgent } from '@/lib/api/types';
+import { useSyncCrmLeads } from '@/lib/hooks/useConnections';
 import {
   useContactMutations,
   useContacts,
@@ -35,6 +36,7 @@ export function ContactsPanel({ agent, onCallStarted }: ContactsPanelProps) {
   const { create, importCsv, remove } = useContactMutations(agent.id);
   const dnc = useDoNotCall();
   const dncMut = useDoNotCallMutations();
+  const syncLeads = useSyncCrmLeads(agent.id);
   const fileRef = useRef<HTMLInputElement>(null);
   const dncFileRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState({ name: '', phone: '', company: '', consent: false });
@@ -70,6 +72,22 @@ export function ContactsPanel({ agent, onCallStarted }: ContactsPanelProps) {
       toast({ title: 'Import failed', description: String(err), variant: 'destructive' });
     } finally {
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const fetchLeads = async () => {
+    try {
+      const r = await syncLeads.mutateAsync();
+      toast({
+        title: `${r.added} new contact${r.added === 1 ? '' : 's'} from the CRM`,
+        description: `${r.updated} updated, ${r.skipped} skipped`,
+      });
+    } catch (err) {
+      toast({
+        title: 'Could not fetch the call list',
+        description: err instanceof Error ? err.message : String(err),
+        variant: 'destructive',
+      });
     }
   };
 
@@ -152,6 +170,11 @@ export function ContactsPanel({ agent, onCallStarted }: ContactsPanelProps) {
             className="hidden"
             onChange={(e) => onFile(e.target.files?.[0])}
           />
+          {agent.crm_connection_id && (
+            <Button size="sm" variant="outline" onClick={fetchLeads} disabled={syncLeads.isPending}>
+              <RefreshCw className="h-4 w-4" /> Fetch from CRM
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

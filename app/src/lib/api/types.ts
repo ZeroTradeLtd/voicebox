@@ -565,7 +565,7 @@ export interface CloudStatus {
 
 export type VoiceAgentMode = 'outbound_sales' | 'customer_service' | 'support';
 export type VoiceAgentStatus = 'draft' | 'active' | 'paused' | 'completed';
-export type VoiceAgentProvider = 'local' | 'twilio';
+export type VoiceAgentProvider = 'local' | 'line' | 'twilio';
 
 export type CallOutcome =
   | 'interested'
@@ -640,6 +640,9 @@ export interface VoiceAgentCreate {
   schedule_start_at?: string | null;
   schedule_end_at?: string | null;
   provider: VoiceAgentProvider;
+  phone_line_id?: string | null;
+  crm_connection_id?: string | null;
+  crm_sync_leads: boolean;
   from_number?: string | null;
   transfer_number?: string | null;
   voicemail_message?: string | null;
@@ -658,6 +661,92 @@ export interface VoiceAgent extends Omit<VoiceAgentCreate, 'profile'> {
   running: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export type PhoneLineKind = 'threecx' | 'sip';
+export type DialFormat = 'plus' | 'digits' | 'double_zero' | 'as_is';
+
+export interface PhoneLineConfig {
+  pbx_url?: string | null;
+  route_point?: string | null;
+  server?: string | null;
+  port: number;
+  domain?: string | null;
+  username?: string | null;
+  auth_username?: string | null;
+  register_with_server: boolean;
+  local_port: number;
+  public_address?: string | null;
+  rtp_port_min: number;
+  rtp_port_max: number;
+  allowed_addresses: string[];
+  country_code?: string | null;
+  dial_format: DialFormat;
+  dial_prefix?: string | null;
+  ring_timeout_s: number;
+}
+
+export interface PhoneLineCreate {
+  name: string;
+  kind: PhoneLineKind;
+  enabled: boolean;
+  config: PhoneLineConfig;
+  /** 3CX API key or SIP password. Never returned; leave out to keep it. */
+  secret?: string;
+  max_calls: number;
+  inbound_agent_id?: string | null;
+  fallback_destination?: string | null;
+}
+
+export type PhoneLineUpdate = Partial<Omit<PhoneLineCreate, 'kind'>>;
+
+export interface PhoneLine extends Omit<PhoneLineCreate, 'secret'> {
+  id: string;
+  has_secret: boolean;
+  state: 'off' | 'connecting' | 'ready' | 'error';
+  detail: string | null;
+  active_calls: number;
+}
+
+export type CrmKind = 'api' | 'lead_intake';
+
+export interface CrmConnectionConfig {
+  auth: 'header' | 'hmac' | 'none';
+  header_name: string;
+  source: string;
+}
+
+export interface CrmConnectionCreate {
+  name: string;
+  kind: CrmKind;
+  enabled: boolean;
+  base_url: string;
+  /** API key or signing secret. Never returned; leave out to keep it. */
+  secret?: string;
+  config: CrmConnectionConfig;
+}
+
+export type CrmConnectionUpdate = Partial<CrmConnectionCreate>;
+
+export interface CrmConnection extends Omit<CrmConnectionCreate, 'secret'> {
+  id: string;
+  has_secret: boolean;
+  pending: number;
+  failed: number;
+  last_ok_at: string | null;
+  last_error: string | null;
+}
+
+export interface CrmTestResponse {
+  ok: boolean;
+  detail: string;
+  capabilities: string[];
+}
+
+export interface CrmSyncResponse {
+  added: number;
+  updated: number;
+  skipped: number;
 }
 
 export interface VoiceAgentVersion {

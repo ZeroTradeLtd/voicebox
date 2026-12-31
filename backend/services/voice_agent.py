@@ -22,6 +22,7 @@ surface the speaking pill, and respect the profile's engine and effects.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -45,16 +46,20 @@ from ..database import (
     Call,
     CallTurn,
     Contact,
+    CrmDelivery,
     DoNotCallEntry,
     KnowledgeArticle,
     Message,
+    PhoneLine,
     Ticket,
     VoiceAgent,
     VoiceAgentVersion,
     VoiceProfile,
     WebhookDelivery,
+    get_db,
 )
 from . import (
+    crm,
     telephony,
     voice_agent_events as events,
     voice_agent_knowledge as knowledge,
@@ -84,6 +89,10 @@ DEFAULT_IDLE_TIMEOUT_S = 600
 
 TEST_CONTACT_PHONE = "+19999999999"
 SIMULATION = "simulation"
+# Provider name for live calls over a PhoneLine (3CX or SIP).
+LINE = "line"
+# Stored as the phone number of someone who called with their number hidden.
+WITHHELD_PHONE = "withheld"
 
 # Operator-configured fields captured in every version snapshot.
 VERSIONED_FIELDS: tuple[str, ...] = (
@@ -129,8 +138,11 @@ VERSIONED_FIELDS: tuple[str, ...] = (
     "schedule_start_at",
     "schedule_end_at",
     "provider",
+    "phone_line_id",
     "from_number",
     "transfer_number",
+    "crm_connection_id",
+    "crm_sync_leads",
     "voicemail_message",
     "sms_followup_template",
     "sms_followup_outcomes",
@@ -154,6 +166,8 @@ def normalize_phone(raw: str) -> str:
     routable; this only guarantees the DNC list matches exactly.
     """
     s = (raw or "").strip()
+    # "tel:+44…", "sip:+44…@host", "whatsapp:+44…": keep the number only.
+    s = re.sub(r"^[a-z]+:", "", s, flags=re.IGNORECASE).split("@")[0].split(";")[0].strip()
     plus = s.startswith("+")
     digits = re.sub(r"\D", "", s)
     if plus and len(digits) > 4:
@@ -369,9 +383,12 @@ def delete_agent(agent_id: str, db: Session) -> bool:
         return False
     if _is_running(agent_id):
         raise ValueError("Stop the agent before deleting it.")
+    if db.query(PhoneLine).filter(PhoneLine.inbound_agent_id == agent_id).update({"inbound_agent_id": None}):
+        logger.info("Voice agent %s answered a phone line; that line now has no agent", agent_id)
     call_ids = [c.id for c in db.query(Call.id).filter(Call.agent_id == agent_id).all()]
     if call_ids:
         db.query(CallTurn).filter(CallTurn.call_id.in_(call_ids)).delete(synchronize_session=False)
+        db.query(CrmDelivery).filter(CrmDelivery.call_id.in_(call_ids)).delete(synchronize_session=False)
     for model in (Ticket, Appointment, Message, WebhookDelivery, AgentTool, VoiceAgentVersion, KnowledgeArticle):
         db.query(model).filter(model.agent_id == agent_id).delete(synchronize_session=False)
     db.query(Call).filter(Call.agent_id == agent_id).delete(synchronize_session=False)
@@ -597,6 +614,7 @@ def delete_contact(contact_id: str, db: Session) -> bool:
     call_ids = [c.id for c in db.query(Call.id).filter(Call.contact_id == contact_id).all()]
     if call_ids:
         db.query(CallTurn).filter(CallTurn.call_id.in_(call_ids)).delete(synchronize_session=False)
+        db.query(CrmDelivery).filter(CrmDelivery.call_id.in_(call_ids)).delete(synchronize_session=False)
     for model in (Ticket, Appointment, Message):
         db.query(model).filter(model.contact_id == contact_id).delete(synchronize_session=False)
     db.query(Call).filter(Call.contact_id == contact_id).delete(synchronize_session=False)
@@ -775,8 +793,38 @@ def delete_tool(tool_id: str, db: Session) -> bool:
 # ── Do-not-call ────────────────────────────────────────────────────────
 
 
+def _written_forms(phone: str) -> set[str]:
+    """The ways one international number gets written: +44…, 44…, 0044…"""
+    digits = phone.lstrip("+")
+    core_digits = digits[2:] if digits.startswith("00") else digits
+    return {phone, core_digits, f"+{core_digits}", f"00{core_digits}"}
+
+
 def is_blocked(phone: str, db: Session) -> bool:
-    return db.query(DoNotCallEntry).filter(DoNotCallEntry.phone == phone).first() is not None
+    return db.query(DoNotCallEntry).filter(DoNotCallEntry.phone.in_(_written_forms(phone))).first() is not None
+
+
+def international(phone: str, country_code: str | None) -> str:
+    """``phone`` as +<country><number> where that can be worked out. National
+    numbers need the country code; short extensions are left alone."""
+    if phone.startswith("+") or not phone.isdigit() or len(phone) < 7:
+        return phone
+    if phone.startswith("00"):
+        return "+" + phone[2:]
+    if not country_code:
+        return phone
+    if phone.startswith("0"):
+        return f"+{country_code}{phone[1:]}"
+    return f"+{phone}" if phone.startswith(country_code) and len(phone) > 10 else f"+{country_code}{phone}"
+
+
+def own_numbers(agent: VoiceAgent, contact: Contact, db: Session) -> set[str]:
+    """Every way this person's number may turn up later, for the do-not-call list."""
+    if contact.phone == WITHHELD_PHONE:
+        return set()
+    line = db.query(PhoneLine).filter(PhoneLine.id == agent.phone_line_id).first() if agent.phone_line_id else None
+    country = (line.config or {}).get("country_code") if line is not None else None
+    return {contact.phone, international(contact.phone, country)}
 
 
 def add_to_dnc(phone_raw: str, db: Session, *, reason: str | None = None, source: str = "manual") -> DoNotCallEntry:
@@ -906,6 +954,7 @@ def _dialable_query(agent: VoiceAgent, db: Session, now: datetime):
     q = db.query(Contact).filter(
         Contact.agent_id == agent.id,
         Contact.is_test.is_(False),
+        Contact.phone != WITHHELD_PHONE,
         Contact.status.in_(["new", "callback"]),
         Contact.attempts < agent.max_attempts,
         (Contact.next_attempt_at.is_(None)) | (Contact.next_attempt_at <= now),
@@ -918,7 +967,7 @@ def _dialable_query(agent: VoiceAgent, db: Session, now: datetime):
 def count_dialable(agent: VoiceAgent, db: Session, now: datetime | None = None) -> int:
     now = now or utcnow()
     blocked = {row.phone for row in db.query(DoNotCallEntry.phone).all()}
-    return sum(1 for c in _dialable_query(agent, db, now).all() if c.phone not in blocked)
+    return sum(1 for c in _dialable_query(agent, db, now).all() if not (_written_forms(c.phone) & blocked))
 
 
 def has_pending_contacts(agent: VoiceAgent, db: Session) -> bool:
@@ -927,6 +976,7 @@ def has_pending_contacts(agent: VoiceAgent, db: Session) -> bool:
     q = db.query(Contact).filter(
         Contact.agent_id == agent.id,
         Contact.is_test.is_(False),
+        Contact.phone != WITHHELD_PHONE,
         Contact.status.in_(["new", "callback"]),
         Contact.attempts < agent.max_attempts,
     )
@@ -954,7 +1004,7 @@ def pick_next_contact(agent: VoiceAgent, db: Session, now_utc: datetime | None =
         .all()
     )
     for contact in candidates:
-        if contact.phone in blocked:
+        if _written_forms(contact.phone) & blocked:
             contact.status = "do_not_call"
             continue
         if active_call_for_contact(contact.id, db):
@@ -1142,9 +1192,11 @@ async def _voice(
     instruct: str | None = None,
     language: str | None = None,
     client_plays: bool = False,
+    pieces: list[str] | None = None,
 ) -> list[str]:
     """Voice ``text`` for a call. Returns the generation ids in playback
-    order (two when fast-first-audio split the reply).
+    order (two when fast-first-audio split the reply; ``pieces`` sets the
+    split explicitly).
 
     ``client_plays`` means the live console will play the audio itself:
     the reply may be split for lower first-audio latency and the speaking
@@ -1154,10 +1206,12 @@ async def _voice(
         return []
     remote = call.provider not in ("local", SIMULATION)
     source = SOURCE_REMOTE if remote else SOURCE_LOCAL
-    pieces = [text]
-    if not remote and client_plays and agent.fast_first_audio:
-        first, rest = prompts.split_first_sentence(text)
-        pieces = [first, rest] if rest else [first]
+    if pieces is None:
+        pieces = [text]
+        splittable = call.provider == LINE or (client_plays and not remote)
+        if splittable and agent.fast_first_audio:
+            first, rest = prompts.split_first_sentence(text)
+            pieces = [first, rest] if rest else [first]
     ids: list[str] = []
     for piece in pieces:
         gen_id = await _generate(agent, piece, db, source=source, instruct=instruct, language=language)
@@ -1240,6 +1294,7 @@ async def start_outbound_call(
     voice: bool = True,
     client_plays: bool = False,
     variant: str | None = None,
+    call_id: str | None = None,
 ) -> TurnResult:
     """Open a call to ``contact`` and produce the opening line.
 
@@ -1264,7 +1319,7 @@ async def start_outbound_call(
     contact.last_attempt_at = now
     contact.status = "calling"
     call = Call(
-        id=str(uuid.uuid4()),
+        id=call_id or str(uuid.uuid4()),
         agent_id=agent.id,
         contact_id=contact.id,
         direction="outbound",
@@ -1288,8 +1343,9 @@ async def start_inbound_call(
     provider_call_id: str | None = None,
 ) -> TurnResult:
     """Answer an inbound call from ``contact``. No window / DNC checks —
-    they rang us."""
-    if active_call_for_contact(contact.id, db):
+    they rang us. A phone line may carry two calls from one number at once
+    (colleagues behind the same switchboard); elsewhere that is a mistake."""
+    if agent.provider != LINE and active_call_for_contact(contact.id, db):
         raise ValueError("This contact already has a call in progress.")
     call = Call(
         id=str(uuid.uuid4()),
@@ -1322,6 +1378,12 @@ async def _open(
         contact_name=contact.name if contact.name != contact.phone else None,
         custom_opening=prompts.render_template(opening_hook, variables) if opening_hook else None,
     )
+    pieces = None
+    if call.provider == LINE:
+        # The call engine plays everything up to the end of the disclosure
+        # without letting the caller cut it off; the rest is a normal turn.
+        cut = opening.find(agent.disclosure.strip()) + len(agent.disclosure.strip())
+        pieces = [p for p in (opening[:cut].strip(), opening[cut:].strip()) if p]
     ids = (
         await _voice(
             agent,
@@ -1331,6 +1393,7 @@ async def _open(
             instruct=agent.voice_style,
             language=_reply_language(agent, contact),
             client_plays=client_plays,
+            pieces=pieces,
         )
         if voice
         else []
@@ -1464,7 +1527,8 @@ async def handle_customer_turn(
     # ── Hard stops that never go through the model ──
     intent = prompts.classify_customer_intent(customer_text, agent.mode)
     if intent == "opt_out":
-        add_to_dnc(contact.phone, db, reason="Asked not to be called", source="opt_out")
+        for number in own_numbers(agent, contact, db):
+            add_to_dnc(number, db, reason="Asked not to be called", source="opt_out")
         text = prompts.opt_out_closing(agent.company_name)
         return await _close_with(
             agent,
@@ -1514,7 +1578,7 @@ async def handle_customer_turn(
             subject=("Caller asked for a person" if wants_human else "Escalated: caller is upset"),
             description=_transcript_text(call, db),
         )
-        text = prompts.handoff_closing(agent.escalation_promise)
+        text = _handoff_line(agent, call)
         return await _close_with(
             agent,
             contact,
@@ -1669,7 +1733,7 @@ async def handle_customer_turn(
                     subject=f"Transfer requested: {result.data.get('reason') or 'no reason given'}",
                     description=_transcript_text(call, db),
                 )
-                text = prompts.handoff_closing(agent.escalation_promise)
+                text = _handoff_line(agent, call)
                 res = await _close_with(
                     agent,
                     contact,
@@ -1796,6 +1860,14 @@ async def handle_customer_turn(
     )
 
 
+def _handoff_line(agent: VoiceAgent, call: Call) -> str:
+    """What to say before a person takes over: "connecting you now" when the
+    line can really transfer, the follow-up promise when it can't."""
+    if call.provider == LINE and agent.transfer_number:
+        return prompts.transfer_closing()
+    return prompts.handoff_closing(agent.escalation_promise)
+
+
 async def _close_with(
     agent: VoiceAgent,
     contact: Contact,
@@ -1861,9 +1933,10 @@ async def interrupt(call: Call, db: Session, *, turn_id: str | None = None) -> C
 
 
 async def operator_say(
-    call: Call, text: str, db: Session, *, voice: bool = True, client_plays: bool = False
+    call: Call, text: str, db: Session, *, voice: bool = True, client_plays: bool = False, source: str = "operator"
 ) -> TurnResult:
-    """A supervisor speaks as the agent (voiced in the agent's voice)."""
+    """Speak ``text`` as the agent without asking the model: a supervisor's
+    words, or a fixed line from the call engine (``source="system"``)."""
     if call.status != "in_progress":
         raise ValueError("Call has already ended.")
     agent = get_agent(call.agent_id, db)
@@ -1886,7 +1959,7 @@ async def operator_say(
         if voice
         else []
     )
-    turn = _add_turn(call, "agent", text, db, source="operator", generation_ids=ids)
+    turn = _add_turn(call, "agent", text, db, source=source, generation_ids=ids)
     events.publish(call.id, "agent_turn", {**_turn_payload(turn), "ended": False})
     return TurnResult(call=call, agent_turn=turn, customer_turn=None, ended=False, outcome=None, generation_ids=ids)
 
@@ -1935,6 +2008,8 @@ async def end_call(call: Call, outcome: str, db: Session, *, summary: str | None
     call.ended_at = now
     call.ai_paused = False
     simulation = call.direction == SIMULATION
+    if agent is not None and agent.crm_connection_id and not simulation:
+        call.crm_status = "pending"
 
     if agent is not None and contact is not None and not simulation:
         contact.last_outcome = outcome
@@ -1968,11 +2043,60 @@ async def end_call(call: Call, outcome: str, db: Session, *, summary: str | None
                 subject=f"Interested: {contact.name}",
                 description=_transcript_text(call, db),
             )
-    db.commit()
-
     if summary:
         call.summary = summary
-    elif agent is not None and call.turn_count >= 3:
+    db.commit()
+
+    if call.provider == LINE and not simulation:
+        # Someone is still on the line: the goodbye, transfer or hang-up must
+        # not wait for the summary, so the paperwork runs on its own.
+        _wrap_up_later(call.id)
+        events.publish(call.id, "ended", {"outcome": outcome, "summary": call.summary, "score": None})
+        return call
+    await _wrap_up(call, agent, contact, db)
+    events.publish(call.id, "ended", {"outcome": outcome, "summary": call.summary, "score": call.score})
+    return call
+
+
+_wrap_ups: set[asyncio.Task] = set()
+_wrap_up_lock: asyncio.Lock | None = None
+
+
+def _wrap_up_later(call_id: str) -> None:
+    task = asyncio.get_running_loop().create_task(_wrap_up_by_id(call_id), name=f"voice-agent-wrap-up:{call_id}")
+    _wrap_ups.add(task)
+    task.add_done_callback(_wrap_ups.discard)
+
+
+async def _wrap_up_by_id(call_id: str) -> None:
+    """One at a time, so finished calls don't slow down the live ones."""
+    global _wrap_up_lock
+    if _wrap_up_lock is None:
+        _wrap_up_lock = asyncio.Lock()
+    async with _wrap_up_lock:
+        db = next(get_db())
+        try:
+            call = get_call(call_id, db)
+            if call is not None:
+                await _wrap_up(call, get_agent(call.agent_id, db), get_contact(call.contact_id, db), db)
+        except Exception:
+            logger.exception("Wrap-up failed for call %s", call_id)
+        finally:
+            db.close()
+
+
+async def wait_for_wrap_ups() -> None:
+    """Block until every finished call's summary and deliveries are queued."""
+    while _wrap_ups:
+        await asyncio.gather(*list(_wrap_ups), return_exceptions=True)
+
+
+async def _wrap_up(call: Call, agent: VoiceAgent | None, contact: Contact | None, db: Session) -> None:
+    """Everything after the outcome is known: summary, memory, analysis, the
+    follow-up text, the webhook and the CRM."""
+    simulation = call.direction == SIMULATION
+    now = call.ended_at or utcnow()
+    if not call.summary and agent is not None and call.turn_count >= 3:
         call.summary = await _summarize(agent, contact, call, db)
     if call.summary and contact is not None and not simulation:
         stamp = now.strftime("%Y-%m-%d")
@@ -1988,11 +2112,10 @@ async def end_call(call: Call, outcome: str, db: Session, *, summary: str | None
     if agent is not None and contact is not None and not simulation:
         await _send_followup_sms(agent, contact, call, db)
         _dispatch_webhook(agent, contact, call, db)
+        crm.queue_result(agent, call, db)
 
     db.commit()
     db.refresh(call)
-    events.publish(call.id, "ended", {"outcome": outcome, "summary": call.summary, "score": call.score})
-    return call
 
 
 async def _summarize(agent: VoiceAgent, contact: Contact | None, call: Call, db: Session) -> str | None:

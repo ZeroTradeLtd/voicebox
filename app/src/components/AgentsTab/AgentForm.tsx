@@ -18,8 +18,10 @@ import type {
   VoiceAgent,
   VoiceAgentCreate,
   VoiceAgentMode,
+  VoiceAgentProvider,
 } from '@/lib/api/types';
 import { LANGUAGE_OPTIONS } from '@/lib/constants/languages';
+import { useCrmConnections, usePhoneLines } from '@/lib/hooks/useConnections';
 import { useProfiles } from '@/lib/hooks/useProfiles';
 import { cn } from '@/lib/utils/cn';
 import { MODE_META, OUTCOME_META } from './shared';
@@ -128,6 +130,9 @@ function emptyForm(): VoiceAgentCreate {
     schedule_start_at: null,
     schedule_end_at: null,
     provider: 'local',
+    phone_line_id: null,
+    crm_connection_id: null,
+    crm_sync_leads: false,
     from_number: '',
     transfer_number: '',
     voicemail_message: '',
@@ -191,6 +196,8 @@ export function AgentForm({
     initial ? fromAgent(initial) : emptyForm(),
   );
   const { data: profiles } = useProfiles();
+  const { data: lines } = usePhoneLines();
+  const { data: crms } = useCrmConnections();
   const set = <K extends keyof VoiceAgentCreate>(key: K, value: VoiceAgentCreate[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
@@ -200,6 +207,7 @@ export function AgentForm({
   );
   const isOutbound = form.mode === 'outbound_sales';
   const isTwilio = form.provider === 'twilio';
+  const isLine = form.provider === 'line';
   const canSubmit =
     form.name.trim() &&
     form.profile &&
@@ -879,13 +887,13 @@ export function AgentForm({
                   onChange={(e) => set('schedule_end_at', fromLocalInput(e.target.value))}
                 />
               </Field>
-              <Field label="Parallel lines (Twilio)">
+              <Field label="Calls at the same time">
                 <Input
                   type="number"
                   min={1}
                   max={20}
                   value={form.max_concurrent_calls}
-                  disabled={!isTwilio}
+                  disabled={form.provider === 'local'}
                   onChange={(e) => set('max_concurrent_calls', Number(e.target.value))}
                 />
               </Field>
@@ -914,17 +922,46 @@ export function AgentForm({
           <Field label="Provider">
             <Select
               value={form.provider}
-              onValueChange={(v) => set('provider', v as 'local' | 'twilio')}
+              onValueChange={(v) => set('provider', v as VoiceAgentProvider)}
             >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="local">Local — speakers + this console</SelectItem>
+                <SelectItem value="line">Phone line — 3CX or SIP</SelectItem>
                 <SelectItem value="twilio">Twilio — real phone calls</SelectItem>
               </SelectContent>
             </Select>
           </Field>
+          {isLine && (
+            <>
+              <Field label="Phone line">
+                <Select
+                  value={form.phone_line_id ?? ''}
+                  onValueChange={(v) => set('phone_line_id', v)}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose a line" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(lines ?? []).map((l) => (
+                      <SelectItem key={l.id} value={l.id}>
+                        {l.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Transfer hand-offs to">
+                <Input
+                  value={form.transfer_number ?? ''}
+                  onChange={(e) => set('transfer_number', e.target.value)}
+                  placeholder="Extension or number"
+                />
+              </Field>
+            </>
+          )}
           {isTwilio && (
             <>
               <Field label="From number (Twilio-owned)">
@@ -944,6 +981,15 @@ export function AgentForm({
             </>
           )}
         </div>
+        {isLine && (
+          <p className="text-xs text-muted-foreground">
+            {lines?.length === 0
+              ? 'No phone lines yet. Add one with the plug button at the top of the agent list.'
+              : isOutbound
+                ? 'The agent dials through this line.'
+                : 'Activating the agent makes it answer this line.'}
+          </p>
+        )}
         {isTwilio && (
           <p className="text-xs text-muted-foreground">
             Set <code>TWILIO_ACCOUNT_SID</code>, <code>TWILIO_AUTH_TOKEN</code> and{' '}
@@ -954,6 +1000,38 @@ export function AgentForm({
             </code>
             .
           </p>
+        )}
+      </Section>
+
+      {/* CRM */}
+      <Section title="CRM">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Look people up in, and report calls to">
+            <Select
+              value={form.crm_connection_id ?? 'none'}
+              onValueChange={(v) => set('crm_connection_id', v === 'none' ? null : v)}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No CRM</SelectItem>
+                {(crms ?? []).map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
+        {isOutbound && form.crm_connection_id && (
+          <Check
+            id="agent-crm-sync"
+            checked={form.crm_sync_leads}
+            onChange={(v) => set('crm_sync_leads', v)}
+            label="Keep the call list filled from the CRM"
+          />
         )}
       </Section>
 

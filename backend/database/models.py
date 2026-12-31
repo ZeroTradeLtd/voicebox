@@ -391,19 +391,87 @@ class VoiceAgent(Base):
     handoff_after_negative_turns = Column(Integer, nullable=False, default=3)
     # Mask card numbers / national IDs / one-time codes in stored transcripts.
     redact_pii = Column(Boolean, nullable=False, default=True)
-    # Campaign pacing (outbound): parallel lines (Twilio only) and an
+    # Campaign pacing (outbound): parallel lines (never for "local") and an
     # optional run window.
     max_concurrent_calls = Column(Integer, nullable=False, default=1)
     schedule_start_at = Column(DateTime, nullable=True)
     schedule_end_at = Column(DateTime, nullable=True)
     # Telephony: "local" plays through the speakers and takes customer turns
-    # over the API / MCP; "twilio" dials / answers real numbers via webhooks.
+    # over the API / MCP; "line" talks live over a PhoneLine (3CX or any SIP
+    # phone system); "twilio" dials / answers real numbers via webhooks.
     provider = Column(String, nullable=False, default="local")
+    phone_line_id = Column(String, ForeignKey("va_phone_lines.id"), nullable=True)
     from_number = Column(String, nullable=True)
-    transfer_number = Column(String, nullable=True)  # warm transfer target for hand-offs (Twilio)
+    transfer_number = Column(String, nullable=True)  # number or extension that takes hand-offs
+    # CRM this agent looks callers up in and reports every call to.
+    crm_connection_id = Column(String, ForeignKey("va_crm_connections.id"), nullable=True)
+    crm_sync_leads = Column(Boolean, nullable=False, default=False)  # keep the call list filled from the CRM
     voicemail_message = Column(Text, nullable=True)  # voicemail drop; templated
     sms_followup_template = Column(Text, nullable=True)  # templated; sent after the outcomes below
     sms_followup_outcomes = Column(JSON, nullable=False, default=_default_sms_outcomes)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PhoneLine(Base):
+    """A connection to a phone system the agents make and take calls on.
+
+    ``threecx`` uses the 3CX Call Control API; ``sip`` signs in to any SIP
+    phone system (FreeSWITCH, Asterisk, a trunk, or 3CX as an extension).
+    ``config`` holds the kind-specific settings (see ``services.phone_lines``)
+    and ``secret`` the API key or SIP password, which the API never returns.
+    """
+
+    __tablename__ = "va_phone_lines"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, unique=True, nullable=False)
+    kind = Column(String, nullable=False)  # threecx | sip
+    enabled = Column(Boolean, nullable=False, default=True)
+    config = Column(JSON, nullable=False, default=dict)
+    secret = Column(String, nullable=True)
+    max_calls = Column(Integer, nullable=False, default=2)
+    # Who answers when this line rings, and where a call goes when no agent can.
+    inbound_agent_id = Column(String, nullable=True)
+    fallback_destination = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CrmConnection(Base):
+    """A CRM the agents work with. ``api`` speaks the two-way Voice Agent CRM
+    API (docs: overview/voice-agent-crm-api); ``lead_intake`` only posts call
+    results to a lead-capture URL. ``secret`` is never returned by the API."""
+
+    __tablename__ = "va_crm_connections"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String, unique=True, nullable=False)
+    kind = Column(String, nullable=False, default="api")  # api | lead_intake
+    enabled = Column(Boolean, nullable=False, default=True)
+    base_url = Column(String, nullable=False)
+    secret = Column(String, nullable=True)
+    config = Column(JSON, nullable=False, default=dict)
+    last_ok_at = Column(DateTime, nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CrmDelivery(Base):
+    """One finished call on its way to a CRM. Kept in the database so results
+    survive a restart and are retried until the CRM has them."""
+
+    __tablename__ = "va_crm_deliveries"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    connection_id = Column(String, ForeignKey("va_crm_connections.id"), nullable=False)
+    call_id = Column(String, ForeignKey("va_calls.id"), nullable=False, unique=True)
+    status = Column(String, nullable=False, default="pending")  # pending | delivered | failed
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime, nullable=True, default=datetime.utcnow)
+    response_code = Column(Integer, nullable=True)
+    last_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -442,6 +510,7 @@ class Contact(Base):
     timezone = Column(String, nullable=True)
     language = Column(String, nullable=True)  # overrides the agent's language for this person
     custom_fields = Column(JSON, nullable=True)  # {"plan": "Pro", ...} — usable as {{contact.custom.plan}}
+    crm_contact_id = Column(String, nullable=True)  # this person's id in the agent's CRM
     is_test = Column(Boolean, nullable=False, default=False)  # simulation stand-in; never dialled or counted
     # Operator's record that this person agreed to be contacted. The
     # scheduler refuses contacts without it when the agent requires consent.
@@ -524,6 +593,7 @@ class Call(Base):
     score_reason = Column(Text, nullable=True)
     flags = Column(JSON, nullable=True)  # ["injection_attempt", "pii_redacted", "appointment_booked", ...]
     webhook_status = Column(String, nullable=True)  # delivered | failed | skipped
+    crm_status = Column(String, nullable=True)  # pending | delivered | failed
     provider = Column(String, nullable=False, default="local")
     provider_call_id = Column(String, nullable=True)
     turn_count = Column(Integer, nullable=False, default=0)

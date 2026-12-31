@@ -121,6 +121,16 @@ def get_torch_device(
     return "cpu"
 
 
+def cpu_has_fast_bfloat16() -> bool:
+    """Whether this CPU computes in bfloat16 natively (AMX or AVX512-BF16,
+    found in recent server chips). There a model reads its prompt many times
+    faster than in float32; elsewhere bfloat16 is emulated and slower."""
+    import torch
+
+    checks = (getattr(torch.cpu, name, None) for name in ("_is_amx_tile_supported", "_is_avx512_bf16_supported"))
+    return any(check() for check in checks if check is not None)
+
+
 def check_cuda_compatibility() -> tuple[bool, str | None]:
     """Check if the installed PyTorch supports the current GPU's compute capability.
 

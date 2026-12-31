@@ -888,7 +888,10 @@ class _VoiceAgentFields(BaseModel):
     max_concurrent_calls: int = Field(default=1, ge=1, le=20)
     schedule_start_at: datetime | None = None
     schedule_end_at: datetime | None = None
-    provider: str = Field(default="local", pattern="^(local|twilio)$")
+    provider: str = Field(default="local", pattern="^(local|line|twilio)$")
+    phone_line_id: str | None = Field(None, max_length=64)
+    crm_connection_id: str | None = Field(None, max_length=64)
+    crm_sync_leads: bool = False
     from_number: str | None = Field(None, max_length=32)
     transfer_number: str | None = Field(None, max_length=32)
     voicemail_message: str | None = Field(None, max_length=1000)
@@ -975,7 +978,10 @@ class VoiceAgentUpdate(BaseModel):
     max_concurrent_calls: int | None = Field(None, ge=1, le=20)
     schedule_start_at: datetime | None = None
     schedule_end_at: datetime | None = None
-    provider: str | None = Field(None, pattern="^(local|twilio)$")
+    provider: str | None = Field(None, pattern="^(local|line|twilio)$")
+    phone_line_id: str | None = Field(None, max_length=64)
+    crm_connection_id: str | None = Field(None, max_length=64)
+    crm_sync_leads: bool | None = None
     from_number: str | None = Field(None, max_length=32)
     transfer_number: str | None = Field(None, max_length=32)
     voicemail_message: str | None = Field(None, max_length=1000)
@@ -1037,6 +1043,9 @@ class VoiceAgentResponse(BaseModel):
     schedule_start_at: datetime | None = None
     schedule_end_at: datetime | None = None
     provider: str
+    phone_line_id: str | None = None
+    crm_connection_id: str | None = None
+    crm_sync_leads: bool = False
     from_number: str | None = None
     transfer_number: str | None = None
     voicemail_message: str | None = None
@@ -1155,6 +1164,7 @@ class ContactResponse(BaseModel):
     timezone: str | None = None
     language: str | None = None
     custom_fields: dict[str, str] | None = None
+    crm_contact_id: str | None = None
     is_test: bool = False
     consent: bool
     status: str
@@ -1298,6 +1308,7 @@ class CallResponse(BaseModel):
     score_reason: str | None = None
     flags: list[str] | None = None
     webhook_status: str | None = None
+    crm_status: str | None = None
     provider: str
     provider_call_id: str | None = None
     turn_count: int
@@ -1424,6 +1435,131 @@ class WebhookDeliveryResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# ── Phone lines and CRM connections ───────────────────────────────────
+
+
+class PhoneLineConfig(BaseModel):
+    """Settings for one phone line. Which ones apply depends on its kind;
+    ``services.phone_lines.validate`` says what is missing."""
+
+    # 3CX Call Control API
+    pbx_url: str | None = Field(None, max_length=300, description="https://your-company.3cx.eu")
+    route_point: str | None = Field(None, max_length=64, description="The Client ID of the 3CX API integration.")
+    # SIP
+    server: str | None = Field(None, max_length=255, description="Host name or IP address of the SIP server.")
+    port: int = Field(default=5060, ge=1, le=65535)
+    domain: str | None = Field(None, max_length=255, description="SIP domain, when it differs from the server.")
+    username: str | None = Field(None, max_length=128, description="Extension or SIP user name.")
+    auth_username: str | None = Field(None, max_length=128, description="Login ID, when it differs from the user name.")
+    register_with_server: bool = Field(default=True, description="Sign in so the server can send calls here.")
+    local_port: int = Field(default=0, ge=0, le=65535, description="UDP port to listen on; 0 picks a free one.")
+    public_address: str | None = Field(None, max_length=255, description="Address the server should send audio to.")
+    rtp_port_min: int = Field(default=0, ge=0, le=65535)
+    rtp_port_max: int = Field(default=0, ge=0, le=65535)
+    allowed_addresses: list[str] = Field(default_factory=list, max_length=20)
+    # Both
+    country_code: str | None = Field(None, pattern=r"^\d{1,3}$", description="For numbers written without one.")
+    dial_format: str = Field(default="plus", pattern="^(plus|digits|double_zero|as_is)$")
+    dial_prefix: str | None = Field(None, pattern=r"^[0-9*#]{1,8}$")
+    ring_timeout_s: int = Field(default=35, ge=10, le=120)
+
+
+class PhoneLineCreate(BaseModel):
+    """Body for ``POST /phone-lines``."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    kind: str = Field(..., pattern="^(threecx|sip)$")
+    enabled: bool = True
+    config: PhoneLineConfig = Field(default_factory=PhoneLineConfig)
+    secret: str | None = Field(None, max_length=1000, description="3CX API key or SIP password. Never returned.")
+    max_calls: int = Field(default=2, ge=1, le=50)
+    inbound_agent_id: str | None = Field(None, max_length=64)
+    fallback_destination: str | None = Field(None, max_length=64)
+
+
+class PhoneLineUpdate(BaseModel):
+    """Body for ``PUT /phone-lines/{id}``. Leave ``secret`` out to keep it."""
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    enabled: bool | None = None
+    config: PhoneLineConfig | None = None
+    secret: str | None = Field(None, max_length=1000)
+    max_calls: int | None = Field(None, ge=1, le=50)
+    inbound_agent_id: str | None = Field(None, max_length=64)
+    fallback_destination: str | None = Field(None, max_length=64)
+
+
+class PhoneLineResponse(BaseModel):
+    id: str
+    name: str
+    kind: str
+    enabled: bool
+    config: PhoneLineConfig
+    has_secret: bool
+    max_calls: int
+    inbound_agent_id: str | None = None
+    fallback_destination: str | None = None
+    state: str  # off | connecting | ready | error
+    detail: str | None = None
+    active_calls: int = 0
+
+
+class CrmConnectionConfig(BaseModel):
+    """How to talk to a ``lead_intake`` URL. Unused by the two-way ``api`` kind."""
+
+    auth: str = Field(default="header", pattern="^(header|hmac|none)$")
+    header_name: str = Field(default="x-api-key", pattern=r"^[A-Za-z0-9-]{1,64}$")
+    source: str = Field(default="AI voice agent", max_length=80)
+
+
+class CrmConnectionCreate(BaseModel):
+    """Body for ``POST /crm-connections``."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    kind: str = Field(default="api", pattern="^(api|lead_intake)$")
+    enabled: bool = True
+    base_url: str = Field(..., min_length=8, max_length=500)
+    secret: str | None = Field(None, max_length=1000, description="API key or signing secret. Never returned.")
+    config: CrmConnectionConfig = Field(default_factory=CrmConnectionConfig)
+
+
+class CrmConnectionUpdate(BaseModel):
+    """Body for ``PUT /crm-connections/{id}``. Leave ``secret`` out to keep it."""
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    kind: str | None = Field(None, pattern="^(api|lead_intake)$")
+    enabled: bool | None = None
+    base_url: str | None = Field(None, min_length=8, max_length=500)
+    secret: str | None = Field(None, max_length=1000)
+    config: CrmConnectionConfig | None = None
+
+
+class CrmConnectionResponse(BaseModel):
+    id: str
+    name: str
+    kind: str
+    enabled: bool
+    base_url: str
+    has_secret: bool
+    config: CrmConnectionConfig
+    pending: int = 0
+    failed: int = 0
+    last_ok_at: datetime | None = None
+    last_error: str | None = None
+
+
+class CrmTestResponse(BaseModel):
+    ok: bool
+    detail: str
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class CrmSyncResponse(BaseModel):
+    added: int
+    updated: int
+    skipped: int
 
 
 class TicketUpdate(BaseModel):

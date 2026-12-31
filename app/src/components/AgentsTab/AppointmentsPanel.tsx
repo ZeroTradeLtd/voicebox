@@ -90,7 +90,7 @@ export function AppointmentsPanel({ agent }: { agent: VoiceAgent }) {
         {(messages ?? []).length === 0 ? (
           <div className="text-sm text-muted-foreground py-6 text-center rounded-lg border border-dashed border-border">
             <MessageSquare className="h-5 w-5 mx-auto mb-2 opacity-40" />
-            No messages. SMS follow-ups and the <code>send_sms</code> tool need the Twilio provider.
+            No messages. Phone lines carry calls only; text messages are not available on them.
           </div>
         ) : (
           (messages ?? []).map((m) => (

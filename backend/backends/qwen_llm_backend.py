@@ -12,6 +12,7 @@ import logging
 
 from . import DEFAULT_LLM_MAX_TOKENS, DEFAULT_LLM_TEMPERATURE
 from .base import (
+    cpu_has_fast_bfloat16,
     empty_device_cache,
     get_torch_device,
     is_model_cached,
@@ -106,7 +107,12 @@ class PyTorchQwenLLMBackend:
             # threads to offline mode (issue #841) — the same regression
             # removed app-wide in #524/#530.
             self.tokenizer = AutoTokenizer.from_pretrained(repo)
-            dtype = torch.float16 if self.device in ("cuda", "mps") else torch.float32
+            if self.device in ("cuda", "mps"):
+                dtype = torch.float16
+            elif self.device == "cpu" and cpu_has_fast_bfloat16():
+                dtype = torch.bfloat16
+            else:
+                dtype = torch.float32
             self.model = AutoModelForCausalLM.from_pretrained(
                 repo,
                 dtype=dtype,
