@@ -1,0 +1,101 @@
+---
+title: "Phone Lines (3CX and SIP)"
+description: "Let voice agents answer and place real calls through 3CX or any SIP phone system."
+---
+
+## Overview
+
+A **phone line** connects Voicebox to your phone system. Agents on a line hold
+live conversations: callers can interrupt them, and hand-offs transfer the call
+to an extension.
+
+| Line    | Use it for                                                  | Needs                                                        |
+| ------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
+| **3CX** | 3CX V20 with the Call Control API                           | An API client in 3CX, HTTPS from Voicebox to 3CX             |
+| **SIP** | FreeSWITCH, Asterisk, FreePBX, SIP trunks, other PBXs       | An extension and its password, UDP between the two           |
+
+Open **Agents**, then the plug button at the top of the list, to add a line.
+The dot beside it shows whether it is connected, with the reason if it is not.
+
+## 3CX
+
+The Call Control API is part of 3CX's AI Edition licence and needs V20 Update 10
+or later. See 3CX's [Call Control API guide](https://www.3cx.com/docs/call-control-api/).
+
+1. In the 3CX admin console go to **Integrations → API** and add a client.
+2. Turn on **3CX Call Control API access**. The **Client ID** you choose becomes
+   the extension that reaches the agent.
+3. Copy the API key. 3CX shows it once.
+4. In Voicebox add a **3CX** line with your 3CX web address, the Client ID and
+   the key.
+5. For outgoing calls, add an outbound rule in 3CX that lets this extension dial
+   out. For incoming calls, send a number, queue or digital receptionist option
+   to it.
+
+If your licence does not include the Call Control API, add Voicebox as an
+ordinary extension with a **SIP** line instead.
+
+## SIP
+
+1. Create an extension on your phone system.
+2. In Voicebox add a **SIP** line with the server, the extension and its password.
+3. Allow UDP between the two machines: the server's SIP port (usually 5060) and
+   the audio ports. Set a fixed audio range under **More settings** if a firewall
+   sits between them, with at least two ports per call.
+
+<Callout type="warn">
+  SIP lines use UDP and unencrypted G.711 audio. Keep Voicebox and the phone
+  system on the same private network, or connect them with a VPN. Voicebox
+  ignores packets from any address other than the phone system's.
+</Callout>
+
+If Voicebox is behind a router, enter its public IP address under **More
+settings** so the phone system knows where to send audio.
+
+## Put an agent on the line
+
+- **Incoming:** choose the agent under *Incoming calls are answered by* on the
+  line, set the agent's provider to **Phone line**, then **Activate** it. Set
+  *If no agent is free, send callers to* so nobody is left ringing.
+- **Outgoing:** in the agent's **Setup**, choose **Phone line** as the provider
+  and pick the line. **Start dialing** works through the contacts within your
+  calling hours. *Calls at the same time* on the line and on the agent both apply.
+- **Hand-offs:** set *Transfer hand-offs to* to an extension or number. Without
+  one, the agent opens a ticket and says someone will call back.
+
+Set **Your country code** so callers' national numbers match your contacts and
+the do-not-call list.
+
+<Callout type="info">
+  A transfer counts as failed until the other side picks up. If you transfer to a
+  menu or voicemail that some phone systems do not report as answered, the call
+  can be marked `transfer_failed` even though the caller got through.
+</Callout>
+
+## What to run it on
+
+Every word is recognised, thought about and spoken on your own machine, so its
+speed decides how long callers wait.
+
+- Use a **GPU** for real customers.
+- Use a fast voice engine such as **Kokoro**. Cloned voices need more power.
+- Use the **1.7B** language model or larger if the machine keeps up. The 0.6B model
+  is quicker but follows the brief less reliably.
+- Download the models first. An agent whose models are missing refuses to start
+  and names them.
+
+When an answer takes longer than about a second, the agent covers the gap with
+one of its filler phrases.
+
+## Protect the server
+
+A server with a phone line can place calls and holds customers' details. If
+anyone but you can reach it, set a password for the whole API:
+
+```bash
+VOICEBOX_API_TOKEN="$(openssl rand -hex 32)"
+```
+
+Browsers ask for it as the password, with any user name. Programs send
+`Authorization: Bearer <token>`. Put HTTPS in front of the server too, because
+the password travels with every request.

@@ -4,7 +4,8 @@ Two kinds:
 
 - **Built-ins** — ``book_appointment``, ``schedule_callback``,
   ``transfer_to_human`` and (on Twilio agents) ``send_sms``. They write
-  to Voicebox's own tables and never leave the machine except for SMS.
+  to Voicebox's own tables; apart from SMS, nothing leaves the machine
+  unless the agent is connected to a CRM.
 - **Custom HTTP tools** — ``va_tools`` rows the operator defines: look up
   an order, check stock, create a CRM lead. The model supplies arguments,
   we validate them against the declared params, fill ``{placeholders}``

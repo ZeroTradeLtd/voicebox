@@ -68,7 +68,7 @@ ports:
 ```
 
 <Callout type="warn">
-  The API has no built-in authentication. Only expose to trusted networks, or put a reverse proxy with auth in front of it.
+  The API is open to anyone who can reach it. Set `VOICEBOX_API_TOKEN` before exposing it, and put HTTPS in front of it.
 </Callout>
 
 ### Environment Variables
@@ -77,6 +77,7 @@ ports:
 |----------|---------|-------------|
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warning`, `error`) |
 | `VOICEBOX_MODELS_DIR` | (HuggingFace cache) | Custom path for model storage |
+| `VOICEBOX_API_TOKEN` | (none) | Password for the API and web UI |
 | `VOICEBOX_CORS_ORIGINS` | (local origins) | Additional CORS origins, comma-separated |
 
 ### Resource Limits
@@ -104,6 +105,23 @@ deploy:
 | `huggingface-cache` | `/home/voicebox/.cache/huggingface` | Downloaded models (persists across rebuilds) |
 
 The `huggingface-cache` volume is important -- without it, models would be re-downloaded every time the container is rebuilt.
+
+## Phone Lines
+
+A 3CX line needs no extra ports. A SIP line receives audio directly, so give it
+fixed ports under **More settings** and publish them, or use host networking:
+
+```yaml
+services:
+  voicebox:
+    ports:
+      - "127.0.0.1:17493:17493"
+      - "5070:5070/udp"               # Local SIP port
+      - "20000-20019:20000-20019/udp" # Audio ports
+```
+
+With published ports, also enter the host's IP address in the line's settings.
+See [Phone Lines](/overview/phone-lines).
 
 ## GPU Acceleration
 

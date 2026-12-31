@@ -61,6 +61,13 @@ jobs:
           python -m pytest \
             backend/tests/test_voice_agent.py \
             backend/tests/test_voice_agent_v2.py \
+            backend/tests/test_voice_agent_connections.py \
+            backend/tests/test_phone_calls.py \
+            backend/tests/test_call_audio.py \
+            backend/tests/test_threecx.py \
+            backend/tests/test_sip.py \
+            backend/tests/test_crm.py \
+            backend/tests/test_api_token.py \
             backend/tests/test_profile_duplicate_names.py \
             backend/tests/test_progress.py \
             -q

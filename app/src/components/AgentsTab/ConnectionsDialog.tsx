@@ -137,7 +137,7 @@ function PhoneLines({ live }: { live: boolean }) {
         )
       }
     >
-      {error && <p className="text-sm text-red-300">{errorText(error)}</p>}
+      {error && <p className="text-sm text-destructive">{errorText(error)}</p>}
       {editing !== null && (
         <PhoneLineForm
           initial={editing === 'new' ? null : editing}
@@ -514,7 +514,7 @@ function CrmConnections({ live }: { live: boolean }) {
         )
       }
     >
-      {error && <p className="text-sm text-red-300">{errorText(error)}</p>}
+      {error && <p className="text-sm text-destructive">{errorText(error)}</p>}
       {editing !== null && (
         <CrmForm
           initial={editing === 'new' ? null : editing}
@@ -786,7 +786,7 @@ function Row({
           <span className="text-xs text-muted-foreground shrink-0">{status}</span>
         </div>
         <div className="text-xs text-muted-foreground break-words">{detail}</div>
-        {problem && <div className="text-xs text-red-300 mt-1 break-words">{problem}</div>}
+        {problem && <div className="text-xs text-destructive mt-1 break-words">{problem}</div>}
       </div>
       <div className="flex shrink-0">{children}</div>
     </div>

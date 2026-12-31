@@ -9,7 +9,8 @@
 # Run the same checks locally:
 #
 #     pip install -r backend/requirements-test.txt
-#     python -m pytest backend/tests/test_voice_agent.py backend/tests/test_voice_agent_v2.py
+#
+# then the pytest command of the backend job in .github/workflows/ci.yml.
 
 # Application deps reachable from the tests
 # tqdm: HFProgressTracker works by subclassing it to intercept download
@@ -22,6 +23,11 @@ sqlalchemy>=2.0.0
 httpx>=0.27.0
 sse-starlette>=2.0
 python-multipart>=0.0.6
+# Live calls: numpy handles the audio, websockets and uvicorn carry the 3CX
+# connection and run the fake 3CX server the tests talk to.
+numpy>=1.24.0,<2.0
+websockets>=13.0
+uvicorn>=0.27.0
 
 # Test + lint tooling
 pytest>=8.0

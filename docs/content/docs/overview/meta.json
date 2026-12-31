@@ -14,6 +14,8 @@
     "voice-personalities",
     "mcp-server",
     "voice-agent",
+    "phone-lines",
+    "voice-agent-crm-api",
     "stories-editor",
     "recording-transcription",
     "generation-history",

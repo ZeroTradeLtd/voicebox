@@ -128,7 +128,7 @@ With **Tools** enabled the model can act mid-call. Built-ins:
 | --- | --- |
 | `book_appointment(when, notes)` | Parses "next Tuesday at 10am", checks for clashes, books a slot of the agent's default length. Shown under **Bookings** with an `.ics` download. |
 | `schedule_callback(when)` | Sets the contact's next attempt time. |
-| `transfer_to_human(reason)` | Ends the call as a hand-off with a ticket; on Twilio the call is bridged to the agent's *transfer number* (warm transfer). |
+| `transfer_to_human(reason)` | Ends the call as a hand-off with a ticket; on a phone line or Twilio the call goes to the agent's *transfer number*. |
 | `send_sms(message)` | Twilio only — texts the caller. |
 
 **Custom HTTP tools** (Tools tab) call your own systems: give the tool a
@@ -178,9 +178,10 @@ a sample payload.
   call; Analytics reports the goal rate per variant.
 - **Schedule window** — a start and end for the campaign; the dialer idles
   before and marks the agent completed after.
-- **Parallel lines** — Twilio agents can keep up to *N* calls in flight.
-- **Voicemail drop** — with `MachineDetection=DetectMessageEnd`, answering
-  machines get your templated message and the contact is retried later.
+- **Calls at the same time** — phone line and Twilio agents can keep up to *N*
+  calls in flight. A phone line has its own limit too.
+- **Voicemail drop** — answering machines get your templated message and the
+  contact is retried later.
 - **Compliance presets** — one click fills calling hours, days and attempt
   caps for US (TCPA), UK (Ofcom) or a conservative EU profile.
 - **Template variables** — `{{contact.first_name}}`, `{{contact.company}}`,
@@ -215,6 +216,10 @@ the customer's side comes from the console (typed or mic), the REST API, or
 the MCP tools. Use it to test scripts, to demo, or for attended calling with
 a softphone on the same machine.
 
+**Phone line (3CX or SIP)** — live calls through your own phone system, where
+callers can interrupt the agent and be transferred to an extension. See
+[Phone Lines](/overview/phone-lines).
+
 **Twilio** — real PSTN calls via TwiML webhooks. Set in the server
 environment:
 
@@ -235,6 +240,12 @@ Webhooks are signature-verified; recordings are transcribed locally.
   short pause if TTS is still running, so a fast engine (LuxTTS, Kokoro, or
   Qwen 0.6B) and the 0.6B / 1.7B LLM keep calls fluid.
 </Callout>
+
+## CRM
+
+Connect a CRM and agents know who is calling, fetch who to call, ask before
+every outgoing call, and file the result with its transcript. See
+[CRM Connection API](/overview/voice-agent-crm-api).
 
 ## REST API
 
