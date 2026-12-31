@@ -183,6 +183,7 @@ class LiveCall:
         self._epoch = 0  # bumped when the caller interrupts; stale speech checks it
         self._playing_turn: str | None = None
         self._voicing = False  # a reply is on its way, though perhaps not audible yet
+        self._filling = False  # all that is queued is a "one moment"
         self._awaited: asyncio.Task | None = None  # the piece of it being generated
         self._thinking = False
         self._closing = False
@@ -272,7 +273,9 @@ class LiveCall:
         if not prompts.detect_voicemail(text):
             return False
         # The core records it, leaves the configured message or none, and
-        # closes the call; the speak loop then plays the result.
+        # closes the call; the speak loop then plays the result. The opening
+        # was never said, so the transcript must not claim it was.
+        await self._not_said(self._opening_turn_id)
         await self._take_turn(text, None)
         return True
 
@@ -343,7 +346,10 @@ class LiveCall:
 
     async def _interrupt(self) -> None:
         """Drop whatever the agent was saying or about to say."""
-        playing = self._playing_turn if (self._voicing or self.leg.queued_ms or self.leg.paused) else None
+        # Our own "one moment" covers this very utterance; nothing was cut off.
+        only_filler = self._filling and not self._voicing
+        audible = self._voicing or self.leg.queued_ms or self.leg.paused
+        playing = self._playing_turn if audible and not only_filler else None
         stale: list[str] = []
         keep = []
         while not self._events.empty():
@@ -355,17 +361,22 @@ class LiveCall:
         for event in keep:
             self._events.put_nowait(event)
         self._epoch += 1
-        self.leg.clear()
+        if not only_filler or self.leg.paused:
+            self.leg.clear()
         if self._awaited is not None:
             self._awaited.cancel()  # the next answer must not queue behind this one
         for turn_id in filter(None, [playing, *stale]):
-            db = next(get_db())
-            try:
-                call = core.get_call(self.call_id, db)
-                if call is not None:
-                    await core.interrupt(call, db, turn_id=turn_id)
-            finally:
-                db.close()
+            await self._not_said(turn_id)
+
+    async def _not_said(self, turn_id: str | None) -> None:
+        """Mark a turn as cut off in the transcript."""
+        db = next(get_db())
+        try:
+            call = core.get_call(self.call_id, db)
+            if call is not None and turn_id:
+                await core.interrupt(call, db, turn_id=turn_id)
+        finally:
+            db.close()
 
     async def _fill_gap(self) -> None:
         """ "One moment…" if the answer is taking long enough to feel broken."""
@@ -376,6 +387,7 @@ class LiveCall:
         self._last_filler = random.choice(choices)
         audio = await wait_for_audio(self._last_filler, timeout=0.05)
         if audio and self._thinking and not self.leg.queued_ms and not self._detector.speaking:
+            self._filling = True
             self.leg.play(audio)
 
     # ── Speak ──────────────────────────────────────────────────────────
@@ -401,7 +413,7 @@ class LiveCall:
         """Play a turn's pieces as each becomes ready, until interrupted."""
         epoch = self._epoch
         self._playing_turn = turn_id
-        self._voicing = True
+        self._voicing, self._filling = True, False
         try:
             for generation_id in generation_ids:
                 self._awaited = asyncio.create_task(wait_for_audio(generation_id))

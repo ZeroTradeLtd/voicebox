@@ -1405,26 +1405,33 @@ async def _open(
     return TurnResult(call=call, agent_turn=turn, customer_turn=None, ended=False, outcome=None, generation_ids=ids)
 
 
+def _said_over(text: str) -> str:
+    return f"(speaking over you) {text}"
+
+
 def _history_pairs(turns: list[CallTurn]) -> list[tuple[str, str]]:
     """Fold the transcript into (customer, agent) pairs for the chat
     template. The opening line has no customer turn before it, so it is
     paired with a synthetic "(call connected)" user message. Tool turns
-    stay out; interrupted agent turns are marked so the model knows the
-    person didn't hear the end."""
+    stay out. When the person spoke over the agent, their own words say so:
+    a note in the agent's line gets copied into the next reply."""
     pairs: list[tuple[str, str]] = []
     pending_customer: str | None = None
     pending_agent: str | None = None
+    cut_off = False
     for t in turns:
         if t.role == "tool":
             continue
         if t.role == "customer":
+            said = _said_over(t.text) if cut_off else t.text
+            cut_off = False
             if pending_agent is not None:
                 pairs.append((pending_customer or "(call connected)", pending_agent))
                 pending_customer, pending_agent = None, None
-            pending_customer = (pending_customer + " " + t.text) if pending_customer else t.text
+            pending_customer = (pending_customer + " " + said) if pending_customer else said
         else:
-            text = t.text + (" [customer interrupted]" if t.interrupted else "")
-            pending_agent = (pending_agent + " " + text) if pending_agent else text
+            cut_off = t.interrupted
+            pending_agent = (pending_agent + " " + t.text) if pending_agent else t.text
     if pending_agent is not None:
         pairs.append((pending_customer or "(call connected)", pending_agent))
     return pairs[-MAX_HISTORY_PAIRS:]
@@ -1620,7 +1627,7 @@ async def handle_customer_turn(
             language=language,
         )
 
-    if prompts.detect_goodbye(customer_text) and call.turn_count > 2:
+    if call.turn_count >= 2 and prompts.detect_goodbye(customer_text, early=call.turn_count == 2):
         flags = set(call.flags or [])
         if agent.mode != prompts.MODE_OUTBOUND_SALES:
             outcome = "resolved"
@@ -1671,14 +1678,17 @@ async def handle_customer_turn(
         db.commit()
         notes = prompts.INJECTION_NOTE
     system = _build_system(agent, contact, call, db, extra_notes=notes)
-    history = _history_pairs(get_turns(call.id, db)[:-1])  # everything before the turn we're answering
+    earlier = get_turns(call.id, db)[:-1]  # everything before the turn we're answering
+    history = _history_pairs(earlier)
+    last_said = next((t for t in reversed(earlier) if t.role != "tool"), None)
 
     llm_ms = 0
     generation_ids: list[str] = []
     tool_calls: list[dict] = []
     appointment_id: str | None = None
     ticket: Ticket | None = None
-    prompt = customer_text
+    cut_off = last_said is not None and last_said.role == "agent" and last_said.interrupted
+    prompt = _said_over(customer_text) if cut_off else customer_text
     examples = list(history)
     parsed: prompts.ParsedReply | None = None
     try:
@@ -1689,6 +1699,9 @@ async def handle_customer_turn(
             parsed = prompts.parse_agent_reply(raw, agent.mode)
             if not (parsed.tool_name and agent.tools_enabled) or len(tool_calls) >= MAX_TOOL_CALLS_PER_TURN:
                 break
+            unprompted = agent_tools.unprompted(parsed.tool_name, get_turns(call.id, db), language)
+            if unprompted and parsed.text and not prompts.is_holding_line(parsed.text):
+                break  # it has answered; just don't book anything
             # Voice the holding line right away, then run the tool.
             if parsed.text:
                 ids = (
@@ -1703,9 +1716,18 @@ async def handle_customer_turn(
                 events.publish(call.id, "agent_turn", {**_turn_payload(holding), "ended": False, "holding": True})
             custom = list_tools(agent.id, db)
             t1 = time.perf_counter()
-            result = await agent_tools.execute(
-                parsed.tool_name, parsed.tool_args, agent=agent, contact=contact, call=call, db=db, custom_tools=custom
-            )
+            if unprompted:
+                result = agent_tools.ToolResult(False, "they did not ask for this. Answer what they said instead.")
+            else:
+                result = await agent_tools.execute(
+                    parsed.tool_name,
+                    parsed.tool_args,
+                    agent=agent,
+                    contact=contact,
+                    call=call,
+                    db=db,
+                    custom_tools=custom,
+                )
             tool_ms = int((time.perf_counter() - t1) * 1000)
             record = {
                 "name": parsed.tool_name,

@@ -78,6 +78,8 @@ Every word is recognised, thought about and spoken on your own machine, so its
 speed decides how long callers wait.
 
 - Use a **GPU** for real customers.
+  On a 4-core server without one, the 1.7B model took 6 to 17 seconds to think of
+  each answer in our test calls. No caller waits that long.
 - Use a fast voice engine such as **Kokoro**. Cloned voices need more power.
 - Use the **1.7B** language model or larger if the machine keeps up. The 0.6B model
   is quicker but follows the brief less reliably.

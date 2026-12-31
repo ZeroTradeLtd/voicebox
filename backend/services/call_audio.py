@@ -18,6 +18,8 @@ import numpy as np
 
 SAMPLE_RATE = 8000
 FRAME_MS = 20
+_SILENT = 0.003  # -50 dBFS
+_KEEP_BEFORE, _KEEP_AFTER = 3, 10  # frames kept so words aren't clipped and sentences don't run together
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SAMPLES * 2
 SILENCE = b"\x00" * FRAME_BYTES
@@ -140,10 +142,25 @@ def _level(audio: np.ndarray) -> np.ndarray:
     return audio * gain
 
 
+def _trim(audio: np.ndarray) -> np.ndarray:
+    """Cut the silence speech engines leave around a clip. Up to half a
+    second at each end: the caller waits through it, and until it has played
+    the agent seems to be still talking."""
+    size = FRAME_BYTES // 2
+    frames = audio[: len(audio) // size * size].reshape(-1, size)
+    if not len(frames):
+        return audio
+    loud = np.flatnonzero(np.sqrt((frames**2).mean(axis=1)) > _SILENT)
+    if not len(loud):
+        return audio
+    first, last = max(0, loud[0] - _KEEP_BEFORE), loud[-1] + 1 + _KEEP_AFTER
+    return audio[first * size : last * size]
+
+
 def load_for_phone(path: str | Path) -> bytes:
     """Read a generated speech file as phone-ready PCM."""
     audio, rate = _read_wav(Path(path))
-    audio = _level(resample(audio, rate))
+    audio = _level(_trim(resample(audio, rate)))
     return (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
 
 

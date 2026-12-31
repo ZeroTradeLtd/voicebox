@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -227,6 +228,42 @@ async def test_tool_unknown_or_missing_args_feed_back_to_model(db, support_agent
 
 
 @pytest.mark.asyncio
+async def test_nothing_is_booked_that_never_came_up(db, support_agent, fake_llm, fake_tts):
+    contact = core.get_or_create_inbound_contact(support_agent.id, "+447700900022", None, db)
+    start = await core.start_inbound_call(support_agent, contact, db)
+    # It answered, then tacked on a callback: the answer stands, the callback doesn't.
+    fake_llm.replies = ['Refunds take five days. [TOOL: schedule_callback {"when": "tomorrow at 3pm"}]']
+    r = await core.handle_customer_turn(start.call, "How long does a refund take?", db)
+    assert (r.agent_turn.text, r.tool_calls) == ("Refunds take five days.", [])
+    # Nothing but a holding line: it is told so, and gets to answer.
+    fake_llm.replies = [
+        'Let me check that for you. [TOOL: book_appointment {"when": "tomorrow at 3pm"}]',
+        "It costs ten pounds.",
+    ]
+    r = await core.handle_customer_turn(start.call, "How much is the basic package?", db)
+    assert (r.agent_turn.text, r.tool_calls[0]["ok"]) == ("It costs ten pounds.", False)
+    assert db.query(Appointment).count() == 0
+    db.refresh(contact)
+    assert "callback_scheduled" not in (r.call.flags or [])
+    # Once they ask, it happens.
+    fake_llm.replies = ['[TOOL: schedule_callback {"when": "tomorrow at 3pm"}]', "We'll ring you tomorrow at three."]
+    r = await core.handle_customer_turn(start.call, "Can you ring me tomorrow at three?", db)
+    assert r.tool_calls[0]["ok"]
+    assert "callback_scheduled" in r.call.flags
+
+
+def test_actions_in_other_languages_are_not_second_guessed():
+    from backend.services import voice_agent_tools as tools
+
+    turns = [SimpleNamespace(role=r, text=t) for r, t in (("agent", "Hola"), ("customer", "Llámame mañana"))]
+    assert not tools.unprompted("schedule_callback", turns, "es")
+    assert tools.unprompted("schedule_callback", [turns[0], SimpleNamespace(role="customer", text="Hello?")], "en")
+    offered = [turns[0], SimpleNamespace(role="agent", text="Shall I call you back?"), turns[1]]
+    offered[2] = SimpleNamespace(role="customer", text="Yes please.")
+    assert not tools.unprompted("schedule_callback", offered, "en")
+
+
+@pytest.mark.asyncio
 async def test_book_appointment_builtin(db, agent, fake_llm, fake_tts):
     fake_llm.replies = [
         'Great, booking that now. [TOOL: book_appointment {"when": "next tuesday at 10am", "notes": "side gate"}]',
@@ -327,7 +364,33 @@ async def test_interrupt_marks_turn_and_history(db, support_agent, fake_llm, fak
     assert turn.interrupted
     assert cancelled == r.generation_ids
     await core.handle_customer_turn(start.call, "sorry, go on", db)
-    assert any("[customer interrupted]" in ex[1] for ex in fake_llm.calls[-1]["examples"])
+    assert fake_llm.calls[-1]["prompt"] == "(speaking over you) sorry, go on"
+    # Not in the agent's own line: small models copy it and read it out.
+    assert not any("speaking over" in ex[1] or "[" in ex[1] for ex in fake_llm.calls[-1]["examples"])
+    await core.handle_customer_turn(start.call, "and then?", db)
+    assert fake_llm.calls[-1]["prompt"] == "and then?"
+    assert any(ex[0] == "(speaking over you) sorry, go on" for ex in fake_llm.calls[-1]["examples"])
+
+
+@pytest.mark.parametrize(
+    ("raw", "tool", "args", "spoken"),
+    [
+        (
+            'One second. [TOOL: schedule_callback(when: "next 24 hours")]',
+            "schedule_callback",
+            {"when": "next 24 hours"},
+            "One second.",
+        ),
+        ("[TOOL: check(id=42, name='Jo')]", "check", {"id": 42, "name": "Jo"}, ""),
+        ('Sure. [TOOL: check {"id": 1}]', "check", {"id": 1}, "Sure."),
+        ("Bye now. [customer interrupted] Goodbye.", None, {}, "Bye now. Goodbye."),
+        ('Let me see. [TOOL: check {"id": ', None, {}, "Let me see."),
+        ('Let me see. [TOOL: check {"id": 1}].', "check", {"id": 1}, "Let me see."),
+    ],
+)
+def test_nothing_in_brackets_is_ever_spoken(raw, tool, args, spoken):
+    reply = prompts.parse_agent_reply(raw, prompts.MODE_SUPPORT)
+    assert (reply.tool_name, reply.tool_args, reply.text) == (tool, args, spoken)
 
 
 @pytest.mark.asyncio

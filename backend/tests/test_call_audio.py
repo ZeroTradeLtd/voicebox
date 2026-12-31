@@ -63,6 +63,18 @@ def test_generated_speech_becomes_phone_audio(tmp_path, rate):
     assert alias < 0.01
 
 
+def test_silence_around_a_clip_is_trimmed(tmp_path):
+    quiet = b"\x00" * 16000 * 2
+    with wave.open(str(tmp_path / "x.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(quiet + (np.sin(np.arange(16000) / 5) * 9000).astype("<i2").tobytes() + quiet)
+    pcm = ca.load_for_phone(tmp_path / "x.wav")
+    assert 1.1 < len(pcm) / 16000 < 1.35, "a second of speech, with a breath either side"
+    assert ca.level_db(pcm[:640]) < -50 < ca.level_db(pcm[2000:3000])
+
+
 def test_frames_are_cut_from_any_chunks():
     reframe, pcm = ca.Reframer(), tone(440, 0.1)
     out = [f for i in range(0, len(pcm), 77) for f in reframe.feed(pcm[i : i + 77])]

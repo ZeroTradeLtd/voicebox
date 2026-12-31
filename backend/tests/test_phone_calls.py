@@ -318,6 +318,46 @@ def test_interrupting_before_the_answer_is_even_audible(db, line, said, voice, f
     assert [bool(t.interrupted) for t in said_by_agent] == [False, True, False]
 
 
+def test_filler_covers_slow_recognition(db, line, said, voice, fake_llm, monkeypatch, tmp_path):
+    """The "one moment" starts while the words are still being worked out."""
+    monkeypatch.setattr(live_call, "FILLER_AFTER_S", 0.2)
+    quick = live_call.transcribe
+
+    async def slow(pcm, language):
+        await asyncio.sleep(0.5)
+        return await quick(pcm, language)
+
+    monkeypatch.setattr(live_call, "transcribe", slow)
+    with wave.open(str(tmp_path / "filler.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(tone(900, 1.0))
+    agent = core.get_agent(line.inbound_agent_id, db)
+    db.add(
+        Generation(
+            id="filler", profile_id=agent.profile_id, text="One moment.", audio_path=str(tmp_path / "filler.wav")
+        )
+    )
+    agent.filler_audio = {"One moment.": "filler"}
+    db.commit()
+    fake_llm.replies = ["We open at nine."]
+
+    async def go():
+        async with open_line() as (_running, exchange):
+            phone = Phone(said)
+            await ring(exchange, phone)
+            await until(lambda: phone.heard_ms() > 300 and not phone.talking)
+            before = phone.heard_ms()
+            phone.say("What time do you open?")
+            await until(lambda: "We open at nine." in voice["spoken"])
+            await until(lambda: phone.heard_ms() - before > 1350)  # all of the filler, then the answer
+
+    asyncio.run(go())
+    said_by_agent = [t for t in core.get_turns(the_call(db).id, db) if t.role == "agent"]
+    assert [bool(t.interrupted) for t in said_by_agent] == [False, False]
+
+
 def test_uh_huh_does_not_interrupt(db, line, said, voice, fake_llm):
     answer = "First unplug the router, then wait ten seconds, then plug it in and wait for the light."
     fake_llm.replies = [answer]
@@ -553,6 +593,8 @@ def test_voicemail_is_recognised_and_left_alone(db, sales, said, voice):
 
     asyncio.run(go())
     assert the_call(db).outcome == "voicemail"
+    opening = next(t for t in core.get_turns(the_call(db).id, db) if t.role == "agent")
+    assert opening.interrupted, "nobody heard it, so the transcript doesn't claim they did"
 
 
 @pytest.mark.parametrize(
