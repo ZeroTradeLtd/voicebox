@@ -206,6 +206,16 @@ dev-web: _ensure-venv
     Write-Host "Starting web app..."; \
     try { Set-Location "{{ web_dir }}"; bun run dev } finally { if ($backendJob) { taskkill /PID $backendJob.Id /T /F 2>$null | Out-Null } }
 
+# Build the web app and serve it from the backend, all on one address
+[unix]
+web: _ensure-venv
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd {{ web_dir }} && bun run build)
+    rm -rf frontend && cp -R {{ web_dir }}/dist frontend
+    echo "Open http://localhost:17493 (Ctrl+C here stops it)"
+    exec {{ venv_bin }}/python -m backend.main --port 17493
+
 # Kill all dev processes
 [unix]
 kill:
