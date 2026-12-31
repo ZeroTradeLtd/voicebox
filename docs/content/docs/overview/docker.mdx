@@ -15,7 +15,7 @@ cd voicebox
 docker compose up
 ```
 
-Open [http://localhost:17493](http://localhost:17493) in your browser. The full Voicebox UI is served directly from the backend.
+Open [http://localhost:17600](http://localhost:17600) in your browser. The full Voicebox UI is served directly from the backend.
 
 <Callout type="info">
   The first build takes a few minutes (compiling the frontend, installing Python dependencies). Subsequent starts are fast thanks to Docker layer caching.
@@ -44,7 +44,7 @@ services:
     container_name: voicebox
     restart: unless-stopped
     ports:
-      - "127.0.0.1:17493:17493"
+      - "127.0.0.1:17600:17493"
     volumes:
       - ./output:/app/data/generations
       - voicebox-data:/app/data
@@ -64,7 +64,7 @@ By default the container only listens on `127.0.0.1`. To allow other machines on
 
 ```yaml
 ports:
-  - "0.0.0.0:17493:17493"
+  - "0.0.0.0:17600:17493"
 ```
 
 <Callout type="warn">
@@ -115,7 +115,7 @@ fixed ports under **More settings** and publish them, or use host networking:
 services:
   voicebox:
     ports:
-      - "127.0.0.1:17493:17493"
+      - "127.0.0.1:17600:17493"
       - "5070:5070/udp"               # Local SIP port
       - "20000-20019:20000-20019/udp" # Audio ports
 ```
@@ -188,7 +188,7 @@ server {
     auth_basic_user_file /etc/nginx/.htpasswd;
 
     location / {
-        proxy_pass http://127.0.0.1:17493;
+        proxy_pass http://127.0.0.1:17600;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
     }
@@ -230,8 +230,8 @@ deploy:
 ### Port already in use
 
 ```bash
-# Check what's using port 17493
-lsof -i :17493
+# Check what's using port 17600
+lsof -i :17600
 
 # Or use a different port
 ports:
@@ -253,6 +253,6 @@ For now, use `docker compose up` to build from source as described above.
 
 ## Connecting the Desktop App
 
-You can also use the desktop app as a frontend for a Docker-hosted backend. In the desktop app, go to **Settings -> Server**, enable **Remote Mode**, and enter `http://<server-ip>:17493`.
+You can also use the desktop app as a frontend for a Docker-hosted backend. In the desktop app, go to **Settings -> Server**, enable **Remote Mode**, and enter `http://<server-ip>:17600`.
 
 See the [Remote Mode guide](/overview/remote-mode) for details.
