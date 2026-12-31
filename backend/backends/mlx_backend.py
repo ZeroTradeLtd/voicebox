@@ -16,14 +16,10 @@ from ..utils.hf_offline_patch import ensure_original_qwen_config_cached, patch_h
 patch_huggingface_hub_offline()
 ensure_original_qwen_config_cached()
 
-from ..utils.audio import load_audio
 from ..utils.cache import cache_voice_prompt, get_cache_key, get_cached_voice_prompt
 from ..utils.mlx_thread import run_on_mlx_thread
 from . import LANGUAGE_CODE_TO_NAME, WHISPER_HF_REPOS
 from .base import combine_voice_prompts as _combine_voice_prompts, is_model_cached, model_load_progress
-
-WHISPER_SAMPLE_RATE = 16000
-WHISPER_WINDOW = 30 * WHISPER_SAMPLE_RATE
 
 
 class MLXTTSBackend:
@@ -266,6 +262,27 @@ class MLXTTSBackend:
         return audio, sample_rate
 
 
+def _let_whisper_stop() -> None:
+    """Backport mlx-audio's fix for Whisper's "no speech" token.
+
+    Whisper Base, Small and Medium call it <|nocaptions|>. mlx-audio 0.4.1 only
+    looks for <|nospeech|>, which they turn into the unknown token, and that is
+    also their end-of-text token. mlx-audio then forbids it, so Whisper can't
+    stop and makes up words after the speaker's. Later versions fix this but
+    need transformers 5.
+    """
+    from mlx_audio.stt.models.whisper.whisper import HFTokenizerWrapper
+
+    def no_speech(self) -> int | None:
+        for name in ("<|nospeech|>", "<|nocaptions|>"):
+            token_id = self.hf_tokenizer.convert_tokens_to_ids(name)
+            if self.hf_tokenizer.convert_ids_to_tokens(token_id) == name:
+                return token_id
+        return None
+
+    HFTokenizerWrapper.no_speech = property(no_speech)
+
+
 class MLXSTTBackend:
     """MLX-based STT backend using mlx-audio Whisper."""
 
@@ -308,6 +325,7 @@ class MLXSTTBackend:
         with model_load_progress(progress_model_name, is_cached):
             from mlx_audio.stt import load
 
+            _let_whisper_stop()
             model_name = WHISPER_HF_REPOS.get(model_size, f"openai/whisper-{model_size}")
             logger.info("Loading MLX Whisper model %s...", model_size)
 
@@ -344,23 +362,16 @@ class MLXSTTBackend:
 
         def _transcribe_sync():
             """Run synchronous transcription on the MLX thread."""
-            audio, _sr = load_audio(str(audio_path), sample_rate=WHISPER_SAMPLE_RATE)
+            # MLX Whisper transcription using generate method
+            # The generate method accepts audio path directly
             decode_options = {}
             if language:
                 decode_options["language"] = language
 
-            # Whisper hears 30 seconds at a time. mlx-audio fills up a shorter
-            # clip with blank spectrogram rather than silence, and Whisper then
-            # makes up words to fill it. Fill it with silence ourselves and
-            # decode it once, as the PyTorch backend does.
-            if len(audio) < WHISPER_WINDOW:
-                audio = np.pad(audio, (0, WHISPER_WINDOW - len(audio)))
-                decode_options["without_timestamps"] = True
-
             # Inference runs with the process's default HF_HUB_OFFLINE
             # state — see the comment in MLXTTSBackend.generate for the
             # regression this revert fixes (issue #462).
-            result = self.model.generate(audio, **decode_options)
+            result = self.model.generate(str(audio_path), **decode_options)
 
             # Extract text from result
             if isinstance(result, str):
